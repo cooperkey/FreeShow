@@ -69,6 +69,7 @@
         { id: "text", name: translateText("create_show.quick_lyrics"), title: translateText("create_show.quick_lyrics_tip [Enter]"), icon: "text" },
         // { id: "clipboard", name: "clipboard", icon: "clipboard" },
         { id: "web", name: translateText("create_show.web"), title: translateText("create_show.search_web [Ctrl+F]"), icon: "search" },
+        { id: "youtube", name: "YouTube", title: "YouTube URL", icon: "youtube" },
         { id: "empty", name: translateText("create_show.empty"), title: translateText("new.empty_show [Ctrl+Enter]"), icon: "add" }
     ]
     $: resolvedCreateOptions = clone(createOptions).map((a: any) => {
@@ -90,20 +91,65 @@
     })
 
     let selectedOption = ""
+    let youtubeUrl = ""
+    let submittedYoutubeUrl = ""
+    let youtubeSearchSeq = 0
+
     function selectOption(id: string) {
         if (id === "empty") {
             // values.text = ""
             // values.origin = ""
             textToShow()
+        } else if (id === "youtube") {
+            if (isYouTubeUrl(values.name)) {
+                youtubeUrl = values.name.trim()
+            }
+            selectedOption = "youtube"
         } else {
             selectedOption = id
 
             // look for existing shows with the same title
-            if (values.name) {
+            if (values.name && !isYouTubeUrl(values.name)) {
                 const exists = Object.values($shows).find((a) => a?.name?.toLowerCase() === values.name.toLowerCase())
                 if (exists) newToast("create_show.exists")
             }
         }
+    }
+
+    function isYouTubeUrl(value: string): boolean {
+        const trimmed = (value || "").trim()
+        if (!trimmed) return false
+
+        const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : /^(?:(?:www\.|m\.|music\.)?youtube\.com|(?:www\.)?youtube-nocookie\.com|youtu\.be)\//i.test(trimmed) ? `https://${trimmed}` : ""
+        if (!candidate) return false
+
+        try {
+            const parsed = new URL(candidate)
+            const host = parsed.hostname.toLowerCase()
+            let videoId = ""
+
+            if (host === "youtu.be" || host === "www.youtu.be") {
+                videoId = parsed.pathname.split("/").filter(Boolean)[0] || ""
+            } else if (host === "youtube.com" || host === "www.youtube.com" || host === "m.youtube.com" || host === "music.youtube.com" || host === "youtube-nocookie.com" || host === "www.youtube-nocookie.com") {
+                const parts = parsed.pathname.split("/").filter(Boolean)
+                if (parsed.pathname === "/watch" || parsed.searchParams.has("v")) {
+                    videoId = parsed.searchParams.get("v") || ""
+                } else if (parts.length >= 2 && ["shorts", "live", "embed", "v"].includes(parts[0].toLowerCase())) {
+                    videoId = parts[1]
+                }
+            }
+
+            return /^[A-Za-z0-9_-]{11}$/.test(videoId)
+        } catch {
+            return false
+        }
+    }
+
+    function submitYoutubeSearch() {
+        const trimmed = youtubeUrl.trim()
+        if (!isYouTubeUrl(trimmed)) return
+        submittedYoutubeUrl = trimmed
+        youtubeSearchSeq++
     }
 
     // WEB SEARCH
@@ -111,12 +157,12 @@
     function updateLyrics(e: any) {
         let data = e.detail || {}
         if (!data.lyrics) {
-            selectedOption = ""
+            if (selectedOption !== "youtube") selectedOption = ""
             return
         }
 
-        // if name is lowercase, replace it
-        if (data.title && values.name.toLowerCase() === values.name) {
+        // if name is empty, lowercase, or a YouTube URL, replace it
+        if (data.title && (!values.name.trim() || values.name.toLowerCase() === values.name || isYouTubeUrl(values.name))) {
             values.name = data.title
         }
 
@@ -128,6 +174,8 @@
         if (metadata.length) values.text = `${metadata.join("\n")}\n\n${values.text}`
 
         if (data.source) values.origin = data.source.toLowerCase()
+        youtubeUrl = ""
+        submittedYoutubeUrl = ""
         selectedOption = "text"
     }
 
@@ -169,7 +217,7 @@
         const ctrlKey = ctrl ? getNormalizedKey(e) : ""
         if (ctrlKey === "f") {
             e.preventDefault()
-            selectOption("web")
+            if (values.name.trim()) selectOption("web")
 
             return
         }
@@ -181,10 +229,11 @@
             if (e.target?.closest?.("button")) return
 
             if (!ctrl) {
-                selectOption("text")
+                if (!selectedOption) selectOption(isYouTubeUrl(values.name) ? "web" : "text")
                 return
             }
 
+            if (selectedOption === "youtube" || selectedOption === "web") return
             ;(document.activeElement as any)?.blur()
             textToShow()
         }
@@ -218,7 +267,16 @@
 
     <MaterialMultiChoice options={resolvedCreateOptions} on:click={(e) => selectOption(e.detail)} />
 {:else}
-    <MaterialButton class="popup-back" icon="back" iconSize={1.3} title="actions.back" on:click={() => (selectedOption = "")} />
+    <MaterialButton
+        class="popup-back"
+        icon="back"
+        iconSize={1.3}
+        title="actions.back"
+        on:click={() => {
+            selectedOption = ""
+            submittedYoutubeUrl = ""
+        }}
+    />
 {/if}
 
 {#if selectedOption === "text"}
@@ -241,5 +299,46 @@
         <T id="timer.create" />
     </MaterialButton>
 {:else if selectedOption === "web"}
-    <WebSearch query={values.name} on:update={updateLyrics} />
+    <WebSearch query={values.name} on:update={updateLyrics} on:empty={() => (selectedOption = "")} />
+{:else if selectedOption === "youtube"}
+    <div class="youtube-row">
+        <MaterialTextInput
+            id="youtube_url"
+            label="YouTube URL"
+            placeholder="https://www.youtube.com/watch?v=..."
+            value={youtubeUrl}
+            pasteBtn
+            autofocus
+            on:input={(e) => (youtubeUrl = e.detail || "")}
+            on:keydown={(e) => {
+                if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault()
+                    submitYoutubeSearch()
+                }
+            }}
+        />
+        <MaterialButton class="youtube-search-btn" icon="search" variant="contained" disabled={!isYouTubeUrl(youtubeUrl)} on:click={submitYoutubeSearch}>
+            <T id="main.search" />
+        </MaterialButton>
+    </div>
+
+    {#if submittedYoutubeUrl}
+        {#key `${submittedYoutubeUrl}_${youtubeSearchSeq}`}
+            <WebSearch query={submittedYoutubeUrl} on:update={updateLyrics} on:empty={() => (submittedYoutubeUrl = "")} />
+        {/key}
+    {/if}
 {/if}
+
+<style>
+    .youtube-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 15px;
+    }
+
+    .youtube-row :global(.youtube-search-btn) {
+        height: 50px;
+        flex-shrink: 0;
+    }
+</style>

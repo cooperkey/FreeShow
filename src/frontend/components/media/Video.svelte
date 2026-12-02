@@ -111,6 +111,14 @@
         const playingTime = mirror ? $playingVideoState[playingKey]?.currentTime || 0 : 0
         if (video && playingTime) video.currentTime = playingTime
 
+        if (video && !videoData.paused && video.paused && !video.error && !fadingOut && !isFadingOutState) {
+            video.play().catch((err) => {
+                if (err.name !== "AbortError") {
+                    console.warn("[Video.svelte] Play failed:", err)
+                }
+            })
+        }
+
         dispatch("loaded", true)
     }
 

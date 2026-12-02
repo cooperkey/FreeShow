@@ -3,39 +3,71 @@ import { getExtension } from "../../helpers/media"
 
 // https://pixabay.com/api/docs/
 
-const cache: any = {}
+export type PixabayVideoType = "all" | "animation" | "film"
 
-export async function loadFromPixabay(query = "", video = false): Promise<any[]> {
-    return new Promise((resolve) => {
-        if (cache[query + video]) return resolve(cache[query + video])
-
-        let url: string = "https://pixabay.com/api/" + (video ? "videos/" : "") + "?key=" + getKey("pixabay") + "&safesearch=true&per_page=80&q="
-        url += encodeURIComponent(query)
-
-        let hits: any = []
-        fetch(url)
-            .then((response) => response.json())
-            .then((data) => {
-                // https://pixabay.com/api/?key={API_KEY}&q=yellow+flowers&image_type=photo&pretty=true
-                hits = data.hits.map((media) => {
-                    let path = media.largeImageURL
-                    if (video) path = media.videos.medium.url
-                    return { path, previewUrl: video ? media.videos.small.thumbnail : media.previewURL, name: media.tags, extension: getExtension(path), credits: getPixabayCredits(media) }
-                })
-
-                cache[query + video] = hits
-
-                // let img = { path, favourite: a.favourite === true, name, extension: p.extension, audio: a.audio === true }
-                return resolve(hits)
-            })
-            .catch((error) => {
-                console.error(error)
-                return resolve([])
-            })
-    })
+export interface PixabayOptions {
+    videoType?: PixabayVideoType
+    category?: string
+    page?: number
+    perPage?: number
 }
 
-function getPixabayCredits(media) {
+const cache: Record<string, any[]> = {}
+
+export async function loadFromPixabay(query = "", video = false, options: PixabayOptions = {}): Promise<any[]> {
+    const page = options.page && options.page > 1 ? options.page : 1
+    const perPage = options.perPage || 40
+    const videoType = video ? options.videoType || "" : ""
+    const category = options.category || ""
+    const cacheKey = `${query}|${video}|${videoType}|${category}|${page}|${perPage}`
+    if (cache[cacheKey]) return cache[cacheKey]
+
+    const params = new URLSearchParams({
+        key: getKey("pixabay"),
+        safesearch: "true",
+        per_page: String(perPage),
+        page: String(page),
+        q: query
+    })
+    if (videoType) params.set("video_type", videoType)
+    if (category) params.set("category", category)
+
+    const url = `https://pixabay.com/api/${video ? "videos/" : ""}?${params.toString()}`
+
+    try {
+        const response = await fetch(url)
+        if (!response.ok) return []
+
+        const data = await response.json()
+        const rawHits = Array.isArray(data?.hits) ? data.hits : []
+
+        const hits = rawHits
+            .map((media) => {
+                const videoUrl = media.videos?.large?.url || media.videos?.medium?.url || media.videos?.small?.url || media.videos?.tiny?.url || ""
+                const path = video ? videoUrl : media.largeImageURL || media.webformatURL || ""
+                if (!path) return null
+
+                const previewUrl = video ? media.videos?.small?.thumbnail || media.videos?.medium?.thumbnail || media.videos?.tiny?.thumbnail || media.videos?.large?.thumbnail || "" : media.previewURL || media.webformatURL || ""
+
+                return {
+                    path,
+                    previewUrl,
+                    name: media.tags || (video ? "Pixabay Video" : "Pixabay Image"),
+                    extension: getExtension(path) || (video ? "mp4" : "jpg"),
+                    credits: getPixabayCredits(media, path)
+                }
+            })
+            .filter(Boolean)
+
+        if (hits.length > 0) cache[cacheKey] = hits
+        return hits
+    } catch (error) {
+        console.error(error)
+        return []
+    }
+}
+
+function getPixabayCredits(media: any, downloadUrl: string) {
     return {
         type: "pixabay",
         photo: media.tags,
@@ -43,7 +75,7 @@ function getPixabayCredits(media) {
         likes: media.likes,
         artist: media.user,
         artistUrl: `https://pixabay.com/users/${media.user}-${media.user_id}/`,
-        downloadUrl: media.largeImageURL,
+        downloadUrl: downloadUrl || media.largeImageURL || "",
         homepage: "https://pixabay.com/"
     }
 }

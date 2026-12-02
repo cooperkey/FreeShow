@@ -2,7 +2,7 @@
     import { createEventDispatcher, onDestroy, onMount } from "svelte"
     import { Main } from "../../../../../types/IPC/Main"
     import type { LyricSearchResult } from "../../../../../types/Main"
-    import { destroyMain, receiveMain, sendMain } from "../../../../IPC/main"
+    import { requestMain } from "../../../../IPC/main"
     import { special } from "../../../../stores"
     import { newToast } from "../../../../utils/common"
     import { translateText } from "../../../../utils/language"
@@ -15,68 +15,79 @@
     export let query: string
 
     let songs: LyricSearchResult[] | null = null
-
     let loading = false
-    // let loadTimeout: NodeJS.Timeout | null = null
+    let requestId = 0
+    let isDestroyed = false
+
     onMount(searchLyrics)
-    function searchLyrics() {
-        let artist = ""
-        let title = query
+    onDestroy(() => {
+        isDestroyed = true
+    })
+
+    async function searchLyrics() {
+        const artist = ""
+        const title = (query || "").trim()
         if (!title) {
             newToast("toast.no_name")
+            dispatch("empty")
             return
         }
 
-        sendMain(Main.SEARCH_LYRICS, { artist, title })
+        const currentRequest = ++requestId
         loading = true
+        songs = null
 
-        // loadTimeout = setTimeout(() => {
-        //     newToast("timed out")
-        //     setValue("")
-        // }, 20000)
+        const raw = await requestMain(Main.SEARCH_LYRICS, { artist, title }, undefined, 20000)
+        if (isDestroyed || currentRequest !== requestId) return
+
+        loading = false
+        if (!raw) {
+            newToast("empty.search")
+            songs = []
+            dispatch("empty")
+            return
+        }
+
+        const data = filterBadArtists(raw)
+        songs = data
+        if (!data.length) {
+            newToast("empty.search")
+            dispatch("empty")
+        }
     }
 
-    function getLyrics(song: LyricSearchResult) {
-        sendMain(Main.GET_LYRICS, { song })
+    async function getLyrics(song: LyricSearchResult) {
+        const currentRequest = ++requestId
         loading = true
+
+        const data = await requestMain(Main.GET_LYRICS, { song }, undefined, 20000)
+        if (isDestroyed || currentRequest !== requestId) return
+
+        loading = false
+        if (!data) {
+            newToast("toast.lyrics_undefined")
+            return
+        }
+
+        const result = { ...data }
+        // filter out songs with bad words
+        blockedWords.forEach((eWord) => {
+            const word = atob(eWord)
+            if (result.lyrics.includes(word)) result.lyrics = ""
+        })
+
+        if (!result.lyrics) {
+            newToast("toast.lyrics_undefined")
+            return
+        }
+
+        setValue(result)
+        newToast(translateText(`toast.lyrics_copied ${result.source}!`))
     }
 
     // encode using btoa()
     const blockedWords = ["ZnVjaw==", "Yml0Y2g=", "bmlnZ2E="]
     const blockedArtists = ["R2hvc3Q=", "R2VuZXNpcw==", "QUMvREM=", "RGlzdHVyYmVk", "Qm9iIFJpdmVycw==", "Q2FyeSBBbm4gSGVhcnN0"]
-    let listenerIdSearch = receiveMain(Main.SEARCH_LYRICS, (data) => {
-        data = filterBadArtists(data)
-
-        if (!data.length) {
-            newToast("empty.search")
-            setValue("")
-        }
-
-        loading = false
-        songs = data
-    })
-    let listenerIdLyrics = receiveMain(Main.GET_LYRICS, (data) => {
-        loading = false
-
-        // filter out songs with bad words
-        blockedWords.forEach((eWord) => {
-            let word = atob(eWord)
-            if (data.lyrics.includes(word)) data.lyrics = ""
-        })
-
-        if (!data.lyrics) {
-            newToast("toast.lyrics_undefined")
-            setValue("")
-            return
-        }
-
-        setValue(data)
-        newToast(translateText(`toast.lyrics_copied ${data.source}!`))
-    })
-    onDestroy(() => {
-        destroyMain(listenerIdSearch)
-        destroyMain(listenerIdLyrics)
-    })
 
     function filterBadArtists(data: LyricSearchResult[]) {
         return data.filter(
@@ -141,7 +152,7 @@
                 </tr>
             </thead>
             <tbody>
-                {#if songs}
+                {#if songs.length}
                     {#each songs as song}
                         {@const blocked = tempBlocked.includes(song.artist)}
                         <tr
@@ -153,7 +164,7 @@
                             <td class="title">{song.title}</td>
                             <td class="flex-table" style={blocked ? "text-decoration: line-through;" : ""}>
                                 {song.artist}
-                                {#if song.artist && song.source !== "Hymnary"}
+                                {#if song.artist && song.source !== "Hymnary" && !song.source.startsWith("YT")}
                                     <Button title={translateText(blocked ? "actions.undo" : "create_show.block")} style="padding: 2px;" on:click={() => blockArtist(song.artist)}>
                                         <Icon style="opacity: 0.4;" id={blocked ? "undo" : "block"} white />
                                     </Button>
@@ -218,7 +229,7 @@
 
     .searchResultTable td:first-of-type,
     .searchResultTable th:first-of-type {
-        width: 64%;
+        width: 60%;
     }
     .searchResultTable td:nth-of-type(2),
     .searchResultTable th:nth-of-type(2) {
@@ -227,7 +238,7 @@
 
     .searchResultTable td:nth-of-type(3),
     .searchResultTable th:nth-of-type(3) {
-        width: 14%;
+        width: 18%;
     }
 
     .searchResultTable td.flex-table {

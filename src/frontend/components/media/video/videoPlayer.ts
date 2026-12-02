@@ -73,6 +73,10 @@ export class VideoPlayer {
     private static replayGainCache: Map<string, number> = new Map()
 
     private static isStarting = new Set<string>()
+    private static nextStartOpId = 0
+    private static pendingStarts = new Map<string, { opId: number; path: string; outputIds: string[] }>()
+    private static pendingPlaybackTimers = new Map<HTMLAudioElement | VirtualAudioElement, { path: string; outputIds: string[]; timer: NodeJS.Timeout }>()
+
     static async start(id: string, options: VideoOptions = {}, linkedOutputIds?: string[]): Promise<boolean> {
         if (!id) return false
 
@@ -80,15 +84,25 @@ export class VideoPlayer {
         if (this.isStarting.has(ref)) return true
         this.isStarting.add(ref)
 
-        // stop fading out if playing again
-        if (this.isFadingOut.includes(id)) {
-            this.isFadingOut.splice(this.isFadingOut.indexOf(id), 1)
+        const opId = ++this.nextStartOpId
+        this.pendingStarts.set(ref, { opId, path: id, outputIds: clone(linkedOutputIds || []) })
+        const finishStart = () => {
+            if (this.pendingStarts.get(ref)?.opId === opId) {
+                this.pendingStarts.delete(ref)
+                this.isStarting.delete(ref)
+            }
+        }
+        const isStartCancelled = () => this.pendingStarts.get(ref)?.opId !== opId
+
+        // stop fading out and any delayed start timer if playing again
+        if (this.clearFadeOut(id, linkedOutputIds)) {
             this.updateVolume(id)
         }
+        this.clearPendingPlaybackTimers(id, linkedOutputIds)
 
         const isVideo = options.isOnline || getMediaType(getExtension(id)) === "video"
         if (!isVideo) {
-            this.isStarting.delete(ref)
+            finishStart()
             return false
         }
 
@@ -99,7 +113,7 @@ export class VideoPlayer {
             } else {
                 const located = await locateMediaFile(audioPath)
                 if (!located) {
-                    this.isStarting.delete(ref)
+                    finishStart()
                     return false
                 }
 
@@ -107,20 +121,68 @@ export class VideoPlayer {
             }
         }
 
-        // check if already playing
-        const existingPlaying = this.getPlayingExact(id, linkedOutputIds)
-        if (existingPlaying) {
-            if (options.paused) this.pause(id, linkedOutputIds?.[0])
-            else this.play(id, linkedOutputIds?.[0])
+        if (isStartCancelled()) return false
+        const activeOutputIds = clone(this.pendingStarts.get(ref)?.outputIds || linkedOutputIds || [])
 
-            this.isStarting.delete(ref)
+        // check if already playing
+        const existingPlaying = this.getPlaying(id, activeOutputIds)
+        if (existingPlaying) {
+            if (activeOutputIds.length) {
+                const missingOutputs = activeOutputIds.filter((outId) => !existingPlaying.linkedOutputIds.includes(outId))
+                if (missingOutputs.length) {
+                    playingVideos.update((a) => {
+                        const item = a.find((v) => v === existingPlaying)
+                        if (item) item.linkedOutputIds = [...item.linkedOutputIds, ...missingOutputs]
+                        return a
+                    })
+                    if (existingPlaying.audio instanceof HTMLAudioElement) {
+                        this.attachToAnalyser(id, existingPlaying.audio, missingOutputs)
+                    }
+                }
+            }
+
+            if (options.paused) this.pause(id, activeOutputIds?.[0])
+            else this.play(id, activeOutputIds?.[0])
+
+            finishStart()
             return true
         }
 
-        const audio = await this.createAudio(audioPath, id, linkedOutputIds, options.isOnline)
+        const audio = await this.createAudio(audioPath, id, activeOutputIds, options.isOnline)
         if (!audio) {
-            this.isStarting.delete(ref)
+            finishStart()
             return false
+        }
+
+        if (isStartCancelled()) {
+            if (audio instanceof HTMLAudioElement) audio.src = ""
+            return false
+        }
+        const finalOutputIds = clone(this.pendingStarts.get(ref)?.outputIds || activeOutputIds)
+
+        // guard against concurrent start() calls with different output lists completing out of order
+        const concurrentPlaying = this.getPlaying(id, finalOutputIds)
+        if (concurrentPlaying) {
+            if (audio instanceof HTMLAudioElement) audio.src = ""
+            if (finalOutputIds.length) {
+                const missingOutputs = finalOutputIds.filter((outId) => !concurrentPlaying.linkedOutputIds.includes(outId))
+                if (missingOutputs.length) {
+                    playingVideos.update((a) => {
+                        const item = a.find((v) => v === concurrentPlaying)
+                        if (item) item.linkedOutputIds = [...item.linkedOutputIds, ...missingOutputs]
+                        return a
+                    })
+                    if (concurrentPlaying.audio instanceof HTMLAudioElement) {
+                        this.attachToAnalyser(id, concurrentPlaying.audio, missingOutputs)
+                    }
+                }
+            }
+
+            if (options.paused) this.pause(id, finalOutputIds?.[0])
+            else this.play(id, finalOutputIds?.[0])
+
+            finishStart()
+            return true
         }
 
         const startTime = this.getStartTime(id, options.startAt)
@@ -138,7 +200,7 @@ export class VideoPlayer {
         const volume = options.volume !== undefined ? options.volume : globalOpts.volume
 
         playingVideos.update((a) => {
-            a.push({ path: id, audio, linkedOutputIds: linkedOutputIds || [], type: options.type || "background", isOnline: options.isOnline, softLoop, loop, fromTime, toTime, volume, speed: options.speed })
+            a.push({ path: id, audio, linkedOutputIds: finalOutputIds, type: options.type || "background", isOnline: options.isOnline, softLoop, loop, fromTime, toTime, volume, speed: options.speed })
             return a
         })
 
@@ -177,10 +239,15 @@ export class VideoPlayer {
         if (!options.paused) (audio as any).isPlayPending = true
 
         const startPlayback = () => {
+            this.pendingPlaybackTimers.delete(audio)
             delete (audio as any).isPlayPending
-            if (audio instanceof HTMLAudioElement) this.attachToAnalyser(id, audio, linkedOutputIds || [])
 
-            if (!options.paused) this.play(id)
+            const current = get(playingVideos).find((v) => v.audio === audio)
+            if (!current) return
+
+            if (audio instanceof HTMLAudioElement) this.attachToAnalyser(id, audio, current.linkedOutputIds || [])
+
+            if (!options.paused) this.play(id, current.linkedOutputIds?.[0])
 
             if (!audio.muted && audio instanceof HTMLAudioElement && durationMs > 0) {
                 this.fadeIn(id, audio, durationMs)
@@ -189,15 +256,19 @@ export class VideoPlayer {
             this.initSyncClock()
         }
 
-        if (delayMs > 0) setTimeout(startPlayback, delayMs)
-        else startPlayback()
+        if (delayMs > 0) {
+            const timer = setTimeout(startPlayback, delayMs)
+            this.pendingPlaybackTimers.set(audio, { path: id, outputIds: finalOutputIds, timer })
+        } else {
+            startPlayback()
+        }
 
         const type = options.muted && options.loop ? "background" : !options.muted && !options.loop ? "foreground" : null
         videoStarting(type)
 
         // AudioAnalyser.attach(path, audio)
 
-        this.isStarting.delete(ref)
+        finishStart()
         return true
     }
 
@@ -232,7 +303,7 @@ export class VideoPlayer {
     }
 
     static updateVolume(specificVideoPath: string | null = null, fadeDuration = 0) {
-        const videos = (specificVideoPath ? get(playingVideos).filter((v) => v.path === specificVideoPath) : get(playingVideos)).filter((v) => !this.isFadingOut.includes(v.path))
+        const videos = (specificVideoPath ? get(playingVideos).filter((v) => v.path === specificVideoPath) : get(playingVideos)).filter((v) => !this.isVideoFadingOut(v.path, v.linkedOutputIds))
         videos.forEach((v) => {
             const vol = this.getVolume(v.path) * (v.replayGainMultiplier || 1)
             const audio = this.getAudio(v.path)
@@ -378,13 +449,12 @@ export class VideoPlayer {
         // if video has a custom end time less than duration, fade out and pause on the new end time
         if (endingTime < audio.duration) {
             const durationMs = get(transitionData)?.media?.duration ?? 800
-            if (durationMs > 0 && audio instanceof HTMLAudioElement && !this.isFadingOut.includes(path) && !audio.paused) {
+            if (durationMs > 0 && audio instanceof HTMLAudioElement && !this.isVideoFadingOut(path, outputIds) && !audio.paused) {
                 this.fadeOut(path, audio, durationMs).then(() => {
                     this.pause(path, outputIds?.[0])
                     audio.currentTime = endingTime
                     if ("timeTick" in audio) (audio as any).timeTick.update(endingTime)
-                    const fadeIndex = this.isFadingOut.indexOf(path)
-                    if (fadeIndex !== -1) this.isFadingOut.splice(fadeIndex, 1)
+                    this.clearFadeOut(path, outputIds)
                 })
                 return finish()
             }
@@ -436,9 +506,7 @@ export class VideoPlayer {
     }
 
     static play(path: string, outputId?: string) {
-        if (this.isFadingOut.includes(path)) {
-            const fadeIndex = this.isFadingOut.indexOf(path)
-            if (fadeIndex !== -1) this.isFadingOut.splice(fadeIndex, 1)
+        if (this.clearFadeOut(path, outputId ? [outputId] : undefined)) {
             this.updateVolume(path)
         }
 
@@ -475,6 +543,8 @@ export class VideoPlayer {
     }
 
     static pause(path: string, outputId?: string) {
+        this.clearPendingPlaybackTimers(path, outputId ? [outputId] : undefined)
+
         const videos = this.getPlayingVideos(path, outputId)
         if (!videos.length) return
 
@@ -504,13 +574,67 @@ export class VideoPlayer {
         return outputId ? `${path}_${outputId}` : path
     }
 
+    private static isKeyMatching(entryKey: string, path: string, outputIds?: string[]) {
+        if (entryKey === path) return true
+        if (outputIds?.length) return outputIds.some((id) => entryKey === `${path}_${id}`)
+        return entryKey.startsWith(`${path}_`)
+    }
+
+    private static isVideoFadingOut(path: string, outputIds?: string[]) {
+        return this.isFadingOut.some((k) => this.isKeyMatching(k, path, outputIds))
+    }
+
+    private static clearFadeOut(path: string, outputIds?: string[]) {
+        let removed = false
+        for (let i = this.isFadingOut.length - 1; i >= 0; i--) {
+            if (this.isKeyMatching(this.isFadingOut[i], path, outputIds)) {
+                this.isFadingOut.splice(i, 1)
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    private static isVideoStopping(path: string, outputIds?: string[]) {
+        return Array.from(this.isStopping).some((k) => this.isKeyMatching(k, path, outputIds))
+    }
+
+    private static cancelPendingStart(path: string, outputId?: string) {
+        for (const [pendingRef, entry] of this.pendingStarts.entries()) {
+            if (entry.path !== path) continue
+            if (!outputId || !entry.outputIds.length) {
+                this.pendingStarts.delete(pendingRef)
+                this.isStarting.delete(pendingRef)
+            } else if (entry.outputIds.includes(outputId)) {
+                entry.outputIds = entry.outputIds.filter((outId) => outId !== outputId)
+                if (!entry.outputIds.length) {
+                    this.pendingStarts.delete(pendingRef)
+                    this.isStarting.delete(pendingRef)
+                }
+            }
+        }
+    }
+
+    private static clearPendingPlaybackTimers(path: string, outputIds?: string[]) {
+        for (const [audio, info] of this.pendingPlaybackTimers.entries()) {
+            if (info.path !== path) continue
+            if (!outputIds?.length || !info.outputIds.length || outputIds.some((outId) => info.outputIds.includes(outId))) {
+                clearTimeout(info.timer)
+                delete (audio as any).isPlayPending
+                this.pendingPlaybackTimers.delete(audio)
+            }
+        }
+    }
+
     static isFadingOut: string[] = []
     static isStopping = new Set<string>()
     static async stop(path: string, outputId?: string, reachedEnd = false) {
         const key = this.getKey(path, outputId)
-        if (!this.audioExists(path, outputId ? [outputId] : undefined) || this.isFadingOut.includes(key) || this.isFadingOut.includes(path)) return
+        this.cancelPendingStart(path, outputId)
+        this.clearPendingPlaybackTimers(path, outputId ? [outputId] : undefined)
+        if (!this.audioExists(path, outputId ? [outputId] : undefined) || this.isVideoFadingOut(path, outputId ? [outputId] : undefined)) return
 
-        if (this.isStopping.has(key)) return
+        if (this.isVideoStopping(path, outputId ? [outputId] : undefined)) return
         this.isStopping.add(key)
         setTimeout(() => this.isStopping.delete(key), 20)
 
@@ -556,7 +680,7 @@ export class VideoPlayer {
                 if (a[index].audio instanceof HTMLAudioElement) a[index].audio.src = ""
                 a.splice(index, 1)
             } else {
-                a[index].linkedOutputIds = linkedOutputIds.filter((id) => nonActiveOutputs.includes(id))
+                a[index].linkedOutputIds = remainingOutputIds
             }
 
             return a
@@ -627,6 +751,23 @@ export class VideoPlayer {
     }
 
     static stopByOutputIds(outputIds: string[]) {
+        for (const [pendingRef, entry] of this.pendingStarts.entries()) {
+            if (!entry.outputIds.length || entry.outputIds.some((id) => outputIds.includes(id))) {
+                entry.outputIds = entry.outputIds.filter((id) => !outputIds.includes(id))
+                if (!entry.outputIds.length) {
+                    this.pendingStarts.delete(pendingRef)
+                    this.isStarting.delete(pendingRef)
+                }
+            }
+        }
+        for (const [audio, info] of this.pendingPlaybackTimers.entries()) {
+            if (!info.outputIds.length || info.outputIds.some((id) => outputIds.includes(id))) {
+                clearTimeout(info.timer)
+                delete (audio as any).isPlayPending
+                this.pendingPlaybackTimers.delete(audio)
+            }
+        }
+
         const videosToStop = get(playingVideos).filter((v) => v.linkedOutputIds?.some((id) => outputIds.includes(id)))
         videosToStop.forEach((v) => this.stop(v.path))
     }
@@ -666,7 +807,7 @@ export class VideoPlayer {
     static isAudible(video: VideoAudioData | null | undefined): boolean {
         if (!video || !video.audio) return false
         if (video.audio.paused || video.audio.muted) return false
-        if (this.isFadingOut.includes(video.path) || this.isStopping.has(video.path)) return false
+        if (this.isVideoFadingOut(video.path, video.linkedOutputIds) || this.isVideoStopping(video.path, video.linkedOutputIds)) return false
         if (this.getVolume(video.path) <= 0) return false
         if (video.linkedOutputIds?.length && video.linkedOutputIds.every((outId) => this.isOutputMuted(outId))) return false
         return true
@@ -772,11 +913,7 @@ export class VideoPlayer {
     // STATE
 
     static audioExists(path: string, outputIds?: string[]) {
-        const playing = get(playingVideos).find((v) => v.path === path)
-        if (!playing) return false
-
-        if (!outputIds?.length) return true
-        return outputIds.some((id) => playing.linkedOutputIds.includes(id))
+        return get(playingVideos).some((v) => v.path === path && (!outputIds?.length || outputIds.some((id) => v.linkedOutputIds.includes(id))))
     }
 
     // static isPaused(path: string) {
@@ -892,7 +1029,7 @@ export class VideoPlayer {
                         softLoop,
                         softLoopOpacity,
                         type: video.type || "background",
-                        isFadingOut: this.isFadingOut.includes(video.path)
+                        isFadingOut: this.isVideoFadingOut(video.path, [outputId])
                     }
                 })
 
@@ -925,7 +1062,7 @@ export class VideoPlayer {
                 } catch {}
                 delete video.crossfadeAudio
             }
-            if (audio instanceof HTMLAudioElement && !this.isFadingOut.includes(video.path) && !this.isFadingIn.includes(video.path)) {
+            if (audio instanceof HTMLAudioElement && !this.isVideoFadingOut(video.path, video.linkedOutputIds) && !this.isFadingIn.includes(video.path)) {
                 this.updateVolume(video.path)
             }
             return 0
@@ -943,7 +1080,7 @@ export class VideoPlayer {
                 } catch {}
                 delete video.crossfadeAudio
             }
-            if (audio instanceof HTMLAudioElement && !this.isFadingOut.includes(video.path) && !this.isFadingIn.includes(video.path)) {
+            if (audio instanceof HTMLAudioElement && !this.isVideoFadingOut(video.path, video.linkedOutputIds) && !this.isFadingIn.includes(video.path)) {
                 this.updateVolume(video.path)
             }
             return 0

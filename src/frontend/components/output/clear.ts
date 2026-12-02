@@ -2,12 +2,14 @@ import { get } from "svelte/store"
 import type { OutSlide } from "../../../types/Show"
 import { clearAudio } from "../../audio/audioFading"
 import { AudioPlayer } from "../../audio/audioPlayer"
-import { activeEdit, activePage, activePopup, activeStage, contextActive, customMessageCredits, drawSettings, focusMode, outLocked, outputCache, outputs, outputSlideCache, overlays, overlayTimers, playingAudio, playingMetronome, selected, slideTimers, topContextActive } from "../../stores"
+import { activeEdit, activePage, activePopup, activeStage, contextActive, customMessageCredits, drawSettings, focusMode, outLocked, outputCache, outputs, outputSlideCache, overlays, overlayTimers, playerVideos, playingAudio, playingMetronome, selected, slideTimers, topContextActive } from "../../stores"
 import { customActionActivation } from "../actions/actions"
 import { startMetronome } from "../drawer/audio/metronome"
 import { clone } from "../helpers/array"
+import { getExtension, getMediaType } from "../helpers/media"
 import { clearOverlayTimer, getAllActiveOutputIds, getAllActiveOutputs, isOutCleared, setOutput } from "../helpers/output"
 import { _show } from "../helpers/shows"
+import { VideoPlayer } from "../media/video/videoPlayer"
 import { getActiveTimelinePlayback } from "../timeline/TimelinePlayback"
 
 export function clearAll(button = false) {
@@ -59,26 +61,50 @@ function storeCache() {
 export function restoreOutput() {
     if (get(outLocked) || !get(outputCache)) return
 
+    const cache = get(outputCache)
     const outputIds = getAllActiveOutputIds()
+    const restoredOutputs: string[] = []
 
     outputs.update((a) => {
-        Object.keys(get(outputCache)).forEach((id) => {
+        Object.keys(cache).forEach((id) => {
             if (id.includes("playing")) return
             // restore only selected outputs
             if (!outputIds.includes(id) || !a[id]) return
-            a[id].out = get(outputCache)[id]
+            a[id].out = cache[id]
+            restoredOutputs.push(id)
         })
 
         return a
     })
 
+    // restart restored video/player backgrounds
+    const currentOutputs = get(outputs)
+    const backgrounds = new Map<string, { data: any; outputIds: string[] }>()
+    restoredOutputs.forEach((outputId) => {
+        const bg = currentOutputs[outputId]?.out?.background
+        const bgPath = bg?.path || bg?.id || ""
+        if (!bgPath) return
+
+        const isOnline = bg?.type === "player" && get(playerVideos)[bgPath]?.type !== "website"
+        const isVideo = bg?.type === "video" || getMediaType(getExtension(bgPath)) === "video"
+        if (!isOnline && !isVideo) return
+
+        const existing = backgrounds.get(bgPath)
+        if (existing) existing.outputIds.push(outputId)
+        else backgrounds.set(bgPath, { data: bg, outputIds: [outputId] })
+    })
+    backgrounds.forEach(({ data, outputIds: bgOutputIds }, bgPath) => {
+        const isOnline = data?.type === "player" && get(playerVideos)[bgPath]?.type !== "website"
+        VideoPlayer.start(bgPath, { loop: data.loop, muted: data.muted, startAt: data.startAt || 0, isOnline }, bgOutputIds)
+    })
+
     // audio
-    if (get(outputCache).playingAudioData) {
-        get(outputCache).playingAudioData.forEach((data) => {
+    if (cache.playingAudioData) {
+        cache.playingAudioData.forEach((data) => {
             AudioPlayer.start(data.path, data.metadata, data.options)
         })
     }
-    if (get(outputCache).playingMetronome) startMetronome()
+    if (cache.playingMetronome) startMetronome()
 
     outputCache.set(null)
 }

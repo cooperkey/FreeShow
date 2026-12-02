@@ -289,6 +289,12 @@
                 enabled = !!$media[path]?.favourite
             }
         },
+        save_to_folder: () => {
+            const first = $selected.data?.[0]
+            const itemPath = first?.path || first?.id || ""
+            const isOnline = typeof itemPath === "string" && (itemPath.startsWith("http://") || itemPath.startsWith("https://"))
+            if (!isOnline || first?.contentProvider) hide = true
+        },
         effects_library_add: () => {
             let path = $selected.data[0]?.path || $selected.data[0]?.id
             if (path) {

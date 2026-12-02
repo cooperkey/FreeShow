@@ -786,6 +786,19 @@ function editDistance(s1: string, s2: string): number {
     return costs[str2.length]
 }
 
+const GROUP_ALIASES: Record<string, string> = {
+    talata: "verse",
+    berso: "verse",
+    koro: "chorus",
+    "pre-koro": "pre_chorus",
+    prekoro: "pre_chorus",
+    tulay: "bridge",
+    koda: "outro",
+    wakas: "outro",
+    panimula: "intro",
+    ulitin: "tag"
+}
+
 export function findGroupMatch(group: string): string {
     if (!group) return ""
     // Normalize label: remove brackets, colons, surrounding numbers, repeat markers (e.g. "x2")
@@ -811,6 +824,8 @@ export function findGroupMatch(group: string): string {
         if (value.toLowerCase() === searchLabel || value.toLowerCase() === group.toLowerCase().trim()) groupMatch = id
     })
     if (groupMatch) return groupMatch
+
+    if (GROUP_ALIASES[searchLabel]) return GROUP_ALIASES[searchLabel]
 
     return ""
 }

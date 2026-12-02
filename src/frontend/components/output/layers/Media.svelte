@@ -31,15 +31,26 @@
     $: if (layered === null && type) layered = layerable && type === "video" && typeof path === "string" && !!path && !path.startsWith("http")
 
     let currentSyncPath = ""
+    let downloadedLocalPath = ""
+    let downloadSeq = 0
     $: if (typeof path === "string") {
-        if (path.startsWith("http")) currentSyncPath = path
-        else currentSyncPath = path
+        if (path.startsWith("http")) {
+            currentSyncPath = path
+            downloadedLocalPath = ""
+            download(path)
+        } else if (path !== downloadedLocalPath) {
+            downloadSeq++
+            currentSyncPath = path
+            downloadedLocalPath = ""
+        }
     }
 
-    $: if (typeof path === "string" && path.startsWith("http")) download()
-    async function download() {
-        currentSyncPath = path
-        path = await downloadOnlineMedia(path)
+    async function download(url: string) {
+        const seq = ++downloadSeq
+        const localPath = await downloadOnlineMedia(url)
+        if (seq !== downloadSeq || path !== url || !localPath || localPath === url) return
+        downloadedLocalPath = localPath
+        path = localPath
     }
 
     // retry on error

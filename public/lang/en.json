@@ -231,7 +231,8 @@
         "media_sync_folder": "Media sync folder",
         "media_sync_folder_tip": "Copy all used media files continuously into one shared folder. Any custom sync provider can be pointed to that folder.",
         "bundle_media_files": "Bundle all media files",
-        "bundle_media_files_tip": "Copy the media files from all shows and projects into one folder"
+        "bundle_media_files_tip": "Copy the media files from all shows and projects into one folder",
+        "save_to_folder": "Save to folder"
     },
     "audio": {
         "settings": "Audio settings",

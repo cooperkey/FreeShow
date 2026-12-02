@@ -250,11 +250,12 @@ export interface MainFilePaths {
 }
 
 export type LyricSearchResult = {
-    source: "Genius" | "Hymnary" | "Letras" | "Ultimate Guitar"
+    source: "Genius" | "Hymnary" | "Letras" | "Ultimate Guitar" | "LRCLIB" | "YT Desc" | "YT (en)" | "YT (tl)" | "YT (fil)" | "YT Captions"
     key: string
     artist: string
     title: string
     originalQuery?: string
+    lyrics?: string
 }
 
 export interface DriveData {

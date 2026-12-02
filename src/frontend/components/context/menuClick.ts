@@ -9,7 +9,7 @@ import { AudioPlayer } from "../../audio/audioPlayer"
 import { duplicateEffectInStack, removeEffectFromStack } from "../../audio/effects/audioEffectsHelpers"
 import { ShowObj } from "../../classes/Show"
 import { markItemsAsPlayed } from "../../converters/project"
-import { sendMain } from "../../IPC/main"
+import { requestMain, sendMain } from "../../IPC/main"
 import { cameraManager } from "../../media/cameraManager"
 import { changeSlideGroups, mergeSlides, mergeTextboxes, splitItemInTwo, VIRTUAL_BREAK_CHAR } from "../../show/slides"
 import {
@@ -1760,6 +1760,17 @@ const clickActions = {
             })
             return a
         })
+    },
+    save_to_folder: async (obj: ObjData) => {
+        if (!obj.sel?.data?.length) return
+        const items = obj.sel.data
+            .filter((d: any) => !d?.contentProvider && typeof d?.path === "string" && (d.path.startsWith("http://") || d.path.startsWith("https://")))
+            .map((d: any) => ({ url: d.path, name: d.name, type: d.type }))
+        if (!items.length) return
+
+        const res = await requestMain(Main.SAVE_ONLINE_MEDIA, { items })
+        if (!res || res.canceled) return
+        if (res.saved > 0) newToast(`${translateText("media.save_to_folder")}: ${res.saved}`)
     },
     system_open: (obj: ObjData) => {
         if (obj.contextElem?.classList.contains("#media_preview") || obj.contextElem?.classList.contains("#audio_preview")) {

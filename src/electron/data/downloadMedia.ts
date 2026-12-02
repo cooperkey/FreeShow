@@ -5,7 +5,7 @@ import { ToMain } from "../../types/IPC/ToMain"
 import type { LessonFile, LessonsData } from "../../types/Main"
 import { ContentProviderFactory } from "../contentProviders/base/ContentProvider"
 import { sendToMain } from "../IPC/main"
-import { doesPathExist, getDataFolderPath, getMimeType, getValidFileName, makeDir } from "../utils/files"
+import { copyFileAsync, doesPathExist, getDataFolderPath, getMimeType, getValidFileName, makeDir, sanitizeFileName, selectFolderDialog } from "../utils/files"
 import { waitUntilValueIsDefined } from "../utils/helpers"
 import { encryptFile, getProtectedPath, registerProtectedMediaFile } from "./protected"
 import { filePathHashCode } from "./thumbnails"
@@ -128,24 +128,26 @@ let failedDownloads = 0
 let errorCount = 0
 
 // Shared streaming downloader
-async function streamDownload(url: string, outputPath: string, onData?: (chunk: any) => void) {
+async function streamDownload(url: string, outputPath: string, onData?: (chunk: any, contentLength: number) => void) {
     const response = await fetch(url)
     if (!response.ok) throw new Error(`Status code: ${response.status}`)
     if (!response.body) throw new Error("Response body is empty")
 
+    const totalSize = Number(response.headers.get("content-length")) || 0
     const fileStream = fs.createWriteStream(outputPath)
     const body = Readable.fromWeb(response.body as any)
 
-    if (onData) body.on("data", onData)
+    if (onData) body.on("data", (chunk) => onData(chunk, totalSize))
     body.pipe(fileStream)
 
     return new Promise<void>((resolve, reject) => {
         body.on("error", (err) => {
             fileStream.close()
+            fs.unlink(outputPath, () => undefined)
             reject(err)
         })
         fileStream.on("error", (err) => {
-            fs.unlink(outputPath, () => {})
+            fs.unlink(outputPath, () => undefined)
             reject(err)
         })
         fileStream.on("finish", () => {
@@ -211,50 +213,99 @@ async function startDownload(data: DownloadFile) {
 /// //
 
 const downloading = new Set<string>()
+const downloadingPromises = new Map<string, Promise<void>>()
 export async function downloadMedia({ url, contentFile }: { url: string; contentFile?: any }) {
     if (!url?.startsWith("http") || url?.startsWith("blob:")) return
 
-    if (downloading.has(url)) return
+    if (downloading.has(url)) {
+        await downloadingPromises.get(url)
+        return
+    }
     downloading.add(url)
 
-    const removeFromDownloading = () => downloading.delete(url)
+    const removeFromDownloading = () => {
+        downloading.delete(url)
+        downloadingPromises.delete(url)
+    }
 
-    console.info("Downloading online media: " + url)
+    const promise = (async () => {
+        console.info("Downloading online media: " + url)
 
-    const outputPath = getMediaThumbnailPath(url, contentFile)
+        const outputPath = getMediaThumbnailPath(url, contentFile)
 
-    // Check if provider-based encryption is needed
-    if (contentFile?.providerId) {
-        const provider = ContentProviderFactory.getProvider(contentFile.providerId)
-        if (provider?.shouldEncrypt?.(url, contentFile.pingbackUrl)) {
-            const encryptionKey = provider.getEncryptionKey?.()
-            if (!encryptionKey) {
-                console.error(`Provider ${contentFile.providerId} requires encryption but did not provide an encryption key`)
-                removeFromDownloading()
+        // Check if provider-based encryption is needed
+        if (contentFile?.providerId) {
+            const provider = ContentProviderFactory.getProvider(contentFile.providerId)
+            if (provider?.shouldEncrypt?.(url, contentFile.pingbackUrl)) {
+                const encryptionKey = provider.getEncryptionKey?.()
+                if (!encryptionKey) {
+                    console.error(`Provider ${contentFile.providerId} requires encryption but did not provide an encryption key`)
+                    removeFromDownloading()
+                    return
+                }
+                await encryptFile(url, outputPath, encryptionKey).finally(removeFromDownloading)
                 return
             }
-            encryptFile(url, outputPath, encryptionKey).finally(removeFromDownloading)
-            return
         }
+
+        try {
+            let downloadedSize = 0
+            let totalSize = 0
+
+            await streamDownload(url, outputPath, (chunk, contentLength) => {
+                if (contentLength > 0) totalSize = contentLength
+                downloadedSize += chunk.length
+                if (totalSize > 0) sendToMain(ToMain.MEDIA_DOWNLOAD_PROGRESS, { url, progress: downloadedSize, total: totalSize, status: "downloading" })
+            })
+
+            removeFromDownloading()
+            console.info(`Finished downloading file: ${url}`)
+            sendToMain(ToMain.MEDIA_DOWNLOAD_PROGRESS, { url, progress: totalSize || downloadedSize, total: totalSize || downloadedSize, status: "complete" })
+        } catch (err: any) {
+            console.error(`Request error: ${err.message}`)
+            sendToMain(ToMain.MEDIA_DOWNLOAD_PROGRESS, { url, progress: 0, total: 0, status: "error" })
+            removeFromDownloading()
+        }
+    })()
+
+    downloadingPromises.set(url, promise)
+    await promise
+}
+
+export async function saveOnlineMedia({ items }: { items: { url: string; name?: string; type?: string }[] }): Promise<{ saved: number; folder?: string; canceled?: boolean }> {
+    if (!Array.isArray(items) || !items.length) return { saved: 0 }
+
+    const folder = await selectFolderDialog()
+    if (!folder) return { saved: 0, canceled: true }
+
+    let saved = 0
+    for (const item of items) {
+        const url = item?.url
+        if (!url?.startsWith("http")) continue
+
+        const contentFile = item.type ? { type: item.type } : undefined
+        let downloaded = await checkIfMediaDownloaded({ url, contentFile })
+        if (!downloaded || downloaded.isDownloading) {
+            await downloadMedia({ url, contentFile })
+            downloaded = await checkIfMediaDownloaded({ url, contentFile })
+        }
+
+        if (!downloaded || downloaded.protectedUrl || !downloaded.path || !doesPathExist(downloaded.path)) continue
+
+        const ext = path.extname(downloaded.path) || (item.type === "video" ? ".mp4" : ".jpg")
+        const rawName = sanitizeFileName((item.name || "").replace(/,+/g, " ")).slice(0, 80)
+        const baseName = rawName.toLowerCase().endsWith(ext.toLowerCase()) ? rawName.slice(0, -ext.length) : rawName || filePathHashCode(url)
+
+        let destPath = path.join(folder, `${baseName}${ext}`)
+        let counter = 2
+        while (doesPathExist(destPath)) {
+            destPath = path.join(folder, `${baseName} (${counter++})${ext}`)
+        }
+
+        if (await copyFileAsync(downloaded.path, destPath)) saved++
     }
 
-    try {
-        let downloadedSize = 0
-        const totalSize = 0
-
-        await streamDownload(url, outputPath, (chunk) => {
-            downloadedSize += chunk.length
-            if (totalSize > 0) sendToMain(ToMain.MEDIA_DOWNLOAD_PROGRESS, { url, progress: downloadedSize, total: totalSize, status: "downloading" })
-        })
-
-        removeFromDownloading()
-        console.info(`Finished downloading file: ${url}`)
-        sendToMain(ToMain.MEDIA_DOWNLOAD_PROGRESS, { url, progress: totalSize, total: totalSize, status: "complete" })
-    } catch (err: any) {
-        console.error(`Request error: ${err.message}`)
-        sendToMain(ToMain.MEDIA_DOWNLOAD_PROGRESS, { url, progress: 0, total: 0, status: "error" })
-        removeFromDownloading()
-    }
+    return { saved, folder }
 }
 
 export async function checkIfMediaDownloaded({ url, contentFile }: { url: string; contentFile?: any }) {
@@ -292,7 +343,8 @@ function getMediaThumbnailPath(url: string, contentFile?: any) {
     }
 
     const urlWithoutQuery = url.split("?")[0]
-    const extension = path.extname(urlWithoutQuery)
+    let extension = path.extname(urlWithoutQuery)
+    if (!extension && contentFile?.type === "video") extension = ".mp4"
     const fileName = `${filePathHashCode(url)}${extension}`
     const outputFolder = getDataFolderPath("onlineMedia")
 

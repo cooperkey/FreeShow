@@ -65,7 +65,7 @@
     {:else}
         <CanvaInfo />
     {/if}
-{:else if active === $photoApiCredits.type}
+{:else if (active === "motion" ? "pixabay" : active) === $photoApiCredits.type}
     {#if $photoApiCredits.photo !== undefined}
         <div style="flex: 1;margin-bottom: 25px;">
             <InfoMetadata title={$photoApiCredits.photo} {info} />

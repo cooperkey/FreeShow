@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onDestroy } from "svelte"
     import { uid } from "uid"
     import type { ContentProviderId } from "../../../../electron/contentProviders/base/types"
     import { Main } from "../../../../types/IPC/Main"
@@ -14,10 +15,12 @@
     import { getFirstActiveOutput, setOutput } from "../../helpers/output"
     import FloatingInputs from "../../input/FloatingInputs.svelte"
     import MaterialButton from "../../inputs/MaterialButton.svelte"
+    import MaterialTextInput from "../../inputs/MaterialTextInput.svelte"
     import MaterialZoom from "../../inputs/MaterialZoom.svelte"
     import { clearBackground, clearSlide } from "../../output/clear"
     import Center from "../../system/Center.svelte"
     import VirtualList from "../VirtualList.svelte"
+    import Effects from "../effects/Effects.svelte"
     import BMDStreams from "../live/BMDStreams.svelte"
     import Cameras from "../live/Cameras.svelte"
     import NDIStreams from "../live/NDIStreams.svelte"
@@ -31,7 +34,8 @@
     import Folder from "./Folder.svelte"
     import Media from "./MediaCard.svelte"
     import MediaGrid from "./MediaGrid.svelte"
-    import { loadFromPixabay } from "./pixabay"
+    import { loadFromPexels } from "./pexels"
+    import { loadFromPixabay, type PixabayVideoType } from "./pixabay"
     import { loadFromUnsplash } from "./unsplash"
 
     export let active: string | null
@@ -83,48 +87,136 @@
 
     $: folderName = active === "all" ? "category.all" : active === "favourites" ? "category.favourites" : rootPath === path ? (active !== null ? $mediaFolders[active]?.name || "" : "") : splitPath(path).name
 
-    async function loadFilesAsync() {
-        if ((onlineTab !== "pixabay" && onlineTab !== "unsplash") || activeView === "folder") return
+    const onlineMediaTabs = ["pixabay", "motion", "pexels", "unsplash"]
+    const motionFilterChips = ["abstract", "worship", "particles", "clouds", "light", "stars", "nature", "waves"]
+    let motionVideoType: PixabayVideoType = "animation"
+    let onlineFilterChip = ""
+    let onlinePage = 1
+    let onlineHasMore = false
+    let onlineLoading = false
+    let pexelsError: "missing_key" | "unauthorized" | "error" | "" = ""
+    let pexelsApiKeyInput = $special.pexelsApiKey || ""
+    let showPexelsKeyEditor = false
+    let onlineDebounceTimer: ReturnType<typeof setTimeout> | null = null
+    let onlineRequestSeq = 0
 
+    onDestroy(() => {
+        if (onlineDebounceTimer) clearTimeout(onlineDebounceTimer)
+    })
+
+    function savePexelsApiKey() {
+        const key = pexelsApiKeyInput.trim()
+        special.update((a) => ({ ...a, pexelsApiKey: key }))
+        showPexelsKeyEditor = false
+        pexelsError = ""
+    }
+
+    function toggleFilterChip(chip: string) {
+        onlineFilterChip = onlineFilterChip === chip ? "" : chip
+    }
+
+    function scheduleOnlineLoad(immediate = false) {
+        if (onlineDebounceTimer) {
+            clearTimeout(onlineDebounceTimer)
+            onlineDebounceTimer = null
+        }
+
+        if (immediate) {
+            loadFilesAsync(1, false)
+            return
+        }
+
+        onlineDebounceTimer = setTimeout(() => {
+            onlineDebounceTimer = null
+            loadFilesAsync(1, false)
+        }, 350)
+    }
+
+    async function loadFilesAsync(targetPage = 1, append = false) {
+        if (active !== "online" || !onlineMediaTabs.includes(onlineTab) || activeView === "folder") return
+
+        const reqSeq = ++onlineRequestSeq
+        onlineLoading = true
+        if (!append) {
+            pexelsError = ""
+            searchedFiles = []
+        }
+
+        const queryText = searchValue.trim() || onlineFilterChip
         let onlineFiles: any[] = []
+        let hasMore = false
+
         if (onlineTab === "pixabay") {
-            onlineFiles = await loadFromPixabay(searchValue || "landscape", activeView === "video")
+            const perPage = 40
+            onlineFiles = await loadFromPixabay(queryText || "landscape", activeView === "video", { page: targetPage, perPage })
+            hasMore = onlineFiles.length >= perPage
+        } else if (onlineTab === "motion") {
+            const perPage = 40
+            const motionQuery = queryText || "abstract background"
+            onlineFiles = await loadFromPixabay(motionQuery, true, { videoType: motionVideoType, category: "backgrounds", page: targetPage, perPage })
+            hasMore = onlineFiles.length >= perPage
+        } else if (onlineTab === "pexels") {
+            const perPage = 30
+            const res = await loadFromPexels(queryText, $special.pexelsApiKey || "", { page: targetPage, perPage })
+            if (reqSeq !== onlineRequestSeq) return
+            pexelsError = res.error || ""
+            onlineFiles = res.items
+            hasMore = res.hasMore
         } else if (onlineTab === "unsplash") {
-            onlineFiles = await loadFromUnsplash(searchValue || "landscape")
+            onlineFiles = await loadFromUnsplash(queryText || "landscape")
+            hasMore = false
+        }
+
+        if (reqSeq !== onlineRequestSeq) return
+
+        onlineLoading = false
+        onlinePage = targetPage
+        onlineHasMore = hasMore
+
+        if (append) {
+            const existingPaths = new Set(searchedFiles.map((f) => f.path))
+            const nextFiles = onlineFiles.filter((f) => !existingPaths.has(f.path))
+            filteredFiles = [...filteredFiles, ...nextFiles]
+            searchedFiles = clone(filteredFiles)
+        } else {
+            filteredFiles = clone(onlineFiles)
+            searchedFiles = clone(onlineFiles)
+            scrollElem?.scrollTo(0, 0)
         }
 
         hightlightActive()
-
-        filteredFiles = clone(onlineFiles)
-        if (searchValue.length < 2) searchedFiles = clone(filteredFiles)
-        else filterSearch()
     }
 
+    const getItemType = (item: any) => getMediaType(item.extension || getExtension(item.path) || getExtension(item.name))
+
     function setSubSubTab(id: string) {
-        if (!active) return
+        const currentActive = active
+        if (!currentActive) return
 
         drawerTabsData.update((a) => {
-            if (!a.media) a.media = { enabled: true, activeSubTab: active }
+            if (!a.media) a.media = { enabled: true, activeSubTab: currentActive }
             if (!a.media.openedSubSubTab) a.media.openedSubSubTab = {}
-            a.media.openedSubSubTab[active] = id
+            a.media.openedSubSubTab[currentActive] = id
             return a
         })
 
-        if (active === "inputs") inputsTab = id
-        else if (active === "online") onlineTab = id
+        if (active === "inputs") {
+            inputsTab = id
+        } else if (active === "online") {
+            onlineTab = id
+            onlineFilterChip = ""
+            onlinePage = 1
+            onlineHasMore = false
+            pexelsError = ""
+            showPexelsKeyEditor = false
+            setView(id === "motion" || id === "pexels" ? "video" : "image")
+        }
     }
 
     // Content providers with libraries, and are currently connected
     let contentProviders: { providerId: ContentProviderId; displayName: string; hasContentLibrary: boolean }[] = []
     $: if ($providerConnections) getProviders()
     function getProviders() {
-        requestMain(Main.GET_CONTENT_PROVIDERS).then((allProviders) => {
-            if (!allProviders) return
-            contentProviders = allProviders.filter((p) => p.hasContentLibrary && $providerConnections[p.providerId])
-        })
-    }
-
-    $: if ($providerConnections) {
         requestMain(Main.GET_CONTENT_PROVIDERS).then((allProviders) => {
             if (!allProviders) return
             contentProviders = allProviders.filter((p) => p.hasContentLibrary && $providerConnections[p.providerId])
@@ -144,18 +236,34 @@
 
     const onlineTabs = ["website", "youtube", "vimeo"]
     let onlineTab = $drawerTabsData.media?.openedSubSubTab?.online || "website"
-    $: if (active === "online" && onlineTab === "pixabay" && (searchValue !== null || activeView)) loadFilesAsync()
-    $: if (active === "online" && onlineTab === "unsplash" && (searchValue !== null || activeView)) loadFilesAsync()
+    let prevOnlineSearchValue = searchValue
+    let prevOnlineTriggerKey = ""
+    $: if (active === "online" && onlineMediaTabs.includes(onlineTab) && activeView !== "folder") {
+        const triggerKey = `${onlineTab}|${activeView}|${motionVideoType}|${onlineFilterChip}|${$special.pexelsApiKey || ""}|${searchValue}`
+        if (triggerKey !== prevOnlineTriggerKey) {
+            const isSearchChange = searchValue !== prevOnlineSearchValue
+            prevOnlineTriggerKey = triggerKey
+            prevOnlineSearchValue = searchValue
+            onlinePage = 1
+            scheduleOnlineLoad(!isSearchChange)
+        }
+    } else if (active !== "online" || !onlineMediaTabs.includes(onlineTab)) {
+        prevOnlineTriggerKey = ""
+        if (onlineDebounceTimer) {
+            clearTimeout(onlineDebounceTimer)
+            onlineDebounceTimer = null
+        }
+    }
 
     let prevActive: null | string = null
     let prevTab = ""
     $: if (active || path) updateContent()
-    async function updateContent() {
+    function updateContent() {
         if (prevActive === "online" && active !== "online") setView("all")
         if (active !== "online") prevTab = ""
 
         if (active === "online") {
-            if (onlineTab !== prevTab) setView("image")
+            if (onlineTab !== prevTab) setView(onlineTab === "motion" || onlineTab === "pexels" ? "video" : "image")
             prevTab = onlineTab
 
             prevActive = active
@@ -354,6 +462,7 @@
     let searchFilterActive = false
     let searchedFiles: FileFolder[] = []
     async function filterSearch() {
+        if (active === "online" || active === "inputs" || isProviderSection) return
         if (searchFilterActive) return
         searchFilterActive = true
 
@@ -432,13 +541,13 @@
                 const ignoreLayer = videoType === "foreground"
                 if (ignoreLayer) clearSlide(true)
 
-                const type = getMediaType(getExtension(file.path))
+                const type = getMediaType((file as any).extension || getExtension(file.path) || getExtension(file.name))
                 setOutput("background", { path: file.path, ...mediaStyle, type, loop: false, muted: false, ignoreLayer })
                 return
             }
 
             // add to project
-            const data = { id: file.path, name: file.name, type: getMediaType(getExtension(file.name)) }
+            const data = { id: file.path, name: file.name, type: getMediaType((file as any).extension || getExtension(file.path) || getExtension(file.name)) }
             addProjectItem(data)
 
             activeFile = searchedFiles.findIndex((a) => a.path === file.path)
@@ -484,7 +593,7 @@
 
     const slidesViews: any = { grid: "list", list: "grid" }
     // const nextActiveView = { all: "image", folder: "image", image: "video", video: "all" } // all: "folder"
-    $: if (notFolders.includes(active || "") && activeView === "folder") setView("image")
+    $: if (notFolders.includes(active || "") && activeView === "folder") setView(active === "online" && (onlineTab === "motion" || onlineTab === "pexels") ? "video" : "image")
 
     // select all
     $: if ($selectAllMedia) selectAll()
@@ -492,7 +601,7 @@
         let data = searchedFiles
             .filter((a) => !a.isFolder)
             .map((file) => {
-                let type = getMediaType(getExtension(file.name))
+                let type = getMediaType((file as any).extension || getExtension(file.path) || getExtension(file.name))
                 return { name: file.name, path: file.path, type, contentProvider: false }
             })
 
@@ -548,6 +657,14 @@
             <Icon style={onlineTab === "vimeo" ? "fill: #17d5ff" : ""} size={1.2} id="vimeo" white />
             <p>Vimeo</p>
         </MaterialButton>
+        <MaterialButton style="flex: 1;" isActive={onlineTab === "motion"} on:click={() => setSubSubTab("motion")}>
+            <Icon style={onlineTab === "motion" ? "fill: #00ab6b" : ""} size={1.2} id="video" white />
+            <p>Motion</p>
+        </MaterialButton>
+        <MaterialButton style="flex: 1;" isActive={onlineTab === "pexels"} on:click={() => setSubSubTab("pexels")}>
+            <Icon style={onlineTab === "pexels" ? "fill: #05a081" : ""} size={1.2} id="movie" white />
+            <p>Pexels</p>
+        </MaterialButton>
         <MaterialButton style="flex: 1;" isActive={onlineTab === "pixabay"} on:click={() => setSubSubTab("pixabay")}>
             <Icon style={onlineTab === "pixabay" ? "fill: #00ab6b" : ""} size={1.2} id="pixabay" box={48} white />
             <p>Pixabay</p>
@@ -565,7 +682,43 @@
             {/if}
             <p>Canva</p>
         </MaterialButton>
+        <MaterialButton style="flex: 1;" isActive={onlineTab === "effects"} on:click={() => setSubSubTab("effects")}>
+            <Icon size={1.2} id="effect" white />
+            <p><T id="tabs.effects" /></p>
+        </MaterialButton>
     </div>
+
+    {#if onlineTab === "motion" || (onlineTab === "pexels" && $special.pexelsApiKey && !pexelsError && !showPexelsKeyEditor)}
+        <div class="online-filters">
+            {#if onlineTab === "motion"}
+                <div class="chip-group">
+                    <MaterialButton isActive={motionVideoType === "animation"} on:click={() => (motionVideoType = "animation")}>Animation</MaterialButton>
+                    <MaterialButton isActive={motionVideoType === "all"} on:click={() => (motionVideoType = "all")}>All</MaterialButton>
+                </div>
+                <div class="chip-divider"></div>
+            {/if}
+
+            <div class="chip-group">
+                {#each motionFilterChips as chip}
+                    <MaterialButton isActive={onlineFilterChip === chip} on:click={() => toggleFilterChip(chip)}>{chip}</MaterialButton>
+                {/each}
+            </div>
+
+            {#if onlineTab === "pexels"}
+                <MaterialButton
+                    style="margin-inline-start: auto;"
+                    title="settings.api_key"
+                    on:click={() => {
+                        pexelsApiKeyInput = $special.pexelsApiKey || ""
+                        showPexelsKeyEditor = true
+                    }}
+                >
+                    <Icon size={1} id="settings" white />
+                    <p>API Key</p>
+                </MaterialButton>
+            {/if}
+        </div>
+    {/if}
 {/if}
 
 <!-- MAIN -->
@@ -580,6 +733,30 @@
             </div>
         {:else if active === "online" && onlineTab === "canva"}
             <Canva {searchValue} />
+        {:else if active === "online" && onlineTab === "effects"}
+            <Effects {searchValue} />
+        {:else if active === "online" && onlineTab === "pexels" && (!$special.pexelsApiKey || pexelsError === "missing_key" || pexelsError === "unauthorized" || showPexelsKeyEditor)}
+            <Center>
+                <div class="pexels-setup">
+                    <h3>Pexels Videos</h3>
+                    {#if pexelsError === "unauthorized"}
+                        <p class="pexels-error">Invalid or unauthorized Pexels API key. Check your key and try again.</p>
+                    {:else}
+                        <p class="pexels-hint">Enter a free Pexels API key (from pexels.com/api) to search HD motion &amp; stock video backgrounds.</p>
+                    {/if}
+                    <div class="pexels-input-row">
+                        <MaterialTextInput label="Pexels API Key" type="password" value={pexelsApiKeyInput} on:input={(e) => (pexelsApiKeyInput = e.detail)} on:change={savePexelsApiKey} />
+                        <MaterialButton variant="contained" on:click={savePexelsApiKey}>
+                            <T id="actions.save" />
+                        </MaterialButton>
+                        {#if showPexelsKeyEditor && $special.pexelsApiKey}
+                            <MaterialButton on:click={() => (showPexelsKeyEditor = false)}>
+                                <T id="actions.cancel" />
+                            </MaterialButton>
+                        {/if}
+                    </div>
+                </div>
+            </Center>
         {:else if active === "inputs"}
             <div class="gridgap">
                 {#if inputsTab === "cameras"}
@@ -614,7 +791,7 @@
                                     on:open={(e) => (path = e.detail)}
                                 />
                             {:else}
-                                <Media credits={item.credits || {}} name={item.name || ""} path={item.path} thumbnailPath={item.previewUrl || item.thumbnailPath} loadFullImage={$mediaOptions.columns < 3} type={getMediaType(item.extension || getExtension(item.name))} shiftRange={mediaFilesOnly.map((a) => ({ ...a, type: getMediaType(getExtension(a.name)), name: removeExtension(a.name) }))} {active} />
+                                <Media credits={item.credits || {}} name={item.name || ""} path={item.path} thumbnailPath={item.previewUrl || item.thumbnailPath} loadFullImage={$mediaOptions.columns < 3} type={getItemType(item)} shiftRange={mediaFilesOnly.map((a) => ({ ...a, type: getItemType(a), name: removeExtension(a.name) }))} {active} />
                             {/if}
                         </MediaGrid>
                     {:else}
@@ -622,11 +799,19 @@
                             {#if file.isFolder}
                                 <Folder name={file.name} path={file.path} mode={$mediaOptions.mode} on:open={(e) => (path = e.detail)} />
                             {:else}
-                                <Media credits={file.credits || {}} thumbnail={$mediaOptions.mode !== "list"} name={file.name || ""} path={file.path} loadFullImage={$mediaOptions.columns < 3} type={getMediaType(file.extension || getExtension(file.name))} shiftRange={mediaFilesOnly.map((a) => ({ ...a, type: getMediaType(getExtension(a.name)), name: removeExtension(a.name) }))} {active} />
+                                <Media credits={file.credits || {}} thumbnail={$mediaOptions.mode !== "list"} name={file.name || ""} path={file.path} thumbnailPath={file.previewUrl || file.thumbnailPath} loadFullImage={$mediaOptions.columns < 3} type={getItemType(file)} shiftRange={mediaFilesOnly.map((a) => ({ ...a, type: getItemType(a), name: removeExtension(a.name) }))} {active} />
                             {/if}
                         </VirtualList>
                     {/if}
                 {/key}
+
+                {#if active === "online" && (onlineTab === "motion" || onlineTab === "pixabay" || onlineTab === "pexels") && onlineHasMore}
+                    <div class="load-more">
+                        <MaterialButton variant="outlined" disabled={onlineLoading} on:click={() => loadFilesAsync(onlinePage + 1, true)}>
+                            {onlineLoading ? "..." : "Load more"}
+                        </MaterialButton>
+                    </div>
+                {/if}
             </div>
         {:else}
             <div class={specialTabs.includes(active || "") ? "" : "context #media"} style="display: contents;">
@@ -658,7 +843,7 @@
                 {#if !$labelsDisabled}<T id="settings.add" />{/if}
             </MaterialButton>
         </FloatingInputs>
-    {:else if onlineTab !== "canva" || $providerConnections.canva}
+    {:else if onlineTab !== "effects" && (onlineTab !== "canva" || $providerConnections.canva)}
         <FloatingInputs>
             {#if onlineTab === "pixabay"}
                 <MaterialButton title="media.image" on:click={() => setView("image")}>
@@ -796,5 +981,82 @@
         overflow-x: hidden;
 
         padding-bottom: 60px;
+    }
+
+    .online-filters {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        background-color: var(--primary-darkest);
+        border-bottom: 1px solid var(--primary-lighter);
+        overflow-x: auto;
+        flex-shrink: 0;
+    }
+
+    .online-filters .chip-group {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+
+    .online-filters :global(button) {
+        padding: 3px 8px;
+        font-size: 0.82em;
+        border-radius: 4px;
+        text-transform: capitalize;
+        white-space: nowrap;
+    }
+
+    .online-filters :global(button.isActive) {
+        background-color: var(--secondary-opacity) !important;
+        color: var(--secondary-text);
+    }
+
+    .chip-divider {
+        width: 1px;
+        height: 18px;
+        background-color: var(--primary-lighter);
+        flex-shrink: 0;
+    }
+
+    .pexels-setup {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        max-width: 440px;
+        width: 100%;
+        padding: 20px;
+        background-color: var(--primary-darker);
+        border: 1px solid var(--primary-lighter);
+        border-radius: 8px;
+        text-align: center;
+    }
+
+    .pexels-hint {
+        opacity: 0.75;
+        font-size: 0.9em;
+    }
+
+    .pexels-error {
+        color: #ff6b6b;
+        font-size: 0.9em;
+    }
+
+    .pexels-input-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .pexels-input-row :global(.input) {
+        flex: 1;
+    }
+
+    .load-more {
+        display: flex;
+        justify-content: center;
+        width: 100%;
+        padding: 12px 0 70px;
     }
 </style>

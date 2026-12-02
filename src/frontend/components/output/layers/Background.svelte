@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onDestroy } from "svelte"
     import type { Styles } from "../../../../types/Settings"
     import type { OutBackground, Transition } from "../../../../types/Show"
     import { clone } from "../../helpers/array"
@@ -22,6 +23,8 @@
     let firstActive = true
     let background1: any = null
     let background2: any = null
+    let bg1Key = 0
+    let bg2Key = 0
     let firstFadingOut = false
     let currentlyLoadingFirst = false
 
@@ -30,6 +33,7 @@
 
     let loading = false
     let timeout: NodeJS.Timeout | null = null
+    let maxLoadTimer: NodeJS.Timeout | null = null
     let tooRapid: NodeJS.Timeout | null = null
     let tryAgain = false
     $: if (data) createBackground()
@@ -45,11 +49,24 @@
             tryAgain = false
         }, duration / 2)
 
+        if (maxLoadTimer) {
+            clearTimeout(maxLoadTimer)
+            maxLoadTimer = null
+        }
         if (timeout) {
             clearTimeout(timeout)
-            firstActive = !background2?.path
+            timeout = null
         }
-        if (loading) loading = false
+        if (loading) {
+            loading = false
+        }
+        if (background1 && background2) {
+            if (firstActive) background2 = null
+            else background1 = null
+        } else if (background1 || background2) {
+            firstActive = !(background2?.path || background2?.id)
+        }
+        firstFadingOut = !firstActive
 
         // clearing
         if (!data.path && !data.id) {
@@ -76,6 +93,7 @@
         // Online player videos (YouTube/Vimeo) should not have dual overlapping iframes during transitions
         const isPlayer = newData?.type === "player" || background1?.type === "player" || background2?.type === "player"
         if (isPlayer) {
+            bg1Key++
             background1 = newData
             background2 = null
             transition1 = clone(transition)
@@ -87,22 +105,26 @@
         const hasActiveBg = !!(background1 || background2)
         const mountDelay = hasActiveBg ? duration / 4 + 20 : 0
         timeout = setTimeout(() => {
+            timeout = null
             loading = true
             let loadingFirst = !background1 // && background2?.path ? background2?.path !== data.path : background2?.id !== data.id
             currentlyLoadingFirst = loadingFirst
             firstFadingOut = !loadingFirst
 
             if (loadingFirst) {
+                bg1Key++
                 background1 = newData
                 transition1 = clone(transition)
             } else {
+                bg2Key++
                 background2 = newData
                 transition2 = clone(transition)
             }
 
             // max loading time fallback
             const maxLoadTimeout = Math.max(2000, duration)
-            timeout = setTimeout(() => {
+            maxLoadTimer = setTimeout(() => {
+                maxLoadTimer = null
                 if (loading) loaded(loadingFirst)
             }, maxLoadTimeout)
         }, mountDelay)
@@ -110,6 +132,11 @@
 
     function loaded(isFirst: boolean) {
         if (!loading || currentlyLoadingFirst !== isFirst) return // media loaded, but probably fading out
+
+        if (maxLoadTimer) {
+            clearTimeout(maxLoadTimer)
+            maxLoadTimer = null
+        }
 
         loading = false
         firstActive = isFirst
@@ -124,6 +151,12 @@
             timeout = null
         })
     }
+
+    onDestroy(() => {
+        if (timeout) clearTimeout(timeout)
+        if (maxLoadTimer) clearTimeout(maxLoadTimer)
+        if (tooRapid) clearTimeout(tooRapid)
+    })
 
     // don't remove data when clearing
     let background1Data: OutBackground = {}
@@ -151,14 +184,18 @@
 
 <div class="media" {style}>
     {#if background1}
-        <div class="media" class:hidden={!firstActive && (loading || noTransition)}>
-            <BackgroundMedia data={background1Data} fadingOut={firstFadingOut} {outputId} transition={transition1} {currentStyle} animationStyle={animation1} {mirror} on:loaded={() => loaded(true)} />
-        </div>
+        {#key bg1Key}
+            <div class="media" class:hidden={!firstActive && (loading || noTransition)}>
+                <BackgroundMedia data={background1Data} fadingOut={firstFadingOut} {outputId} transition={transition1} {currentStyle} animationStyle={animation1} {mirror} on:loaded={() => loaded(true)} />
+            </div>
+        {/key}
     {/if}
     {#if background2}
-        <div class="media" class:hidden={firstActive && (loading || noTransition)}>
-            <BackgroundMedia data={background2Data} fadingOut={!firstFadingOut} {outputId} transition={transition2} {currentStyle} animationStyle={animation2} {mirror} on:loaded={() => loaded(false)} />
-        </div>
+        {#key bg2Key}
+            <div class="media" class:hidden={firstActive && (loading || noTransition)}>
+                <BackgroundMedia data={background2Data} fadingOut={!firstFadingOut} {outputId} transition={transition2} {currentStyle} animationStyle={animation2} {mirror} on:loaded={() => loaded(false)} />
+            </div>
+        {/key}
     {/if}
 </div>
 
