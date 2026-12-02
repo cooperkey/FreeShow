@@ -1,4 +1,4 @@
-import axios from "axios"
+import { fetchRequest } from "./requests"
 import { net } from "electron"
 import type { LyricSearchResult } from "../../types/Main"
 
@@ -727,19 +727,6 @@ export class LyricSearch {
     }
 
     // GENIUS
-    private static getGeniusClient = () => {
-        const Genius = require("genius-lyrics")
-        const client = new Genius.Client()
-        if (client.request?.get) {
-            client.request.get = async (route: string) => {
-                const url = route.startsWith("http") ? route : `https://genius.com${route}`
-                const res = await fetchWithNet(url, { headers: { "User-Agent": BROWSER_USER_AGENT } })
-                return res.text()
-            }
-        }
-        return client
-    }
-
     private static searchGenius = async (artist: string, title: string): Promise<LyricSearchResult[]> => {
         try {
             const query = (artist ? `${title} ${artist}` : title).trim()
@@ -781,43 +768,27 @@ export class LyricSearch {
         }
     }
 
-    // Would greatly prefer to just load via url or id, but the api fails often with these methods (malformed json)
     private static getGenius = async (song: LyricSearchResult): Promise<string> => {
         try {
-            if (song.key?.startsWith("https://")) {
-                const response = await fetchWithNet(song.key, {
-                    headers: { "User-Agent": BROWSER_USER_AGENT }
-                })
-                if (response.ok) {
-                    const html = await response.text()
-                    const extracted = extractGeniusLyricsFromHtml(html)
-                    if (extracted) return extracted
-                }
-            }
+            if (!song.key?.startsWith("https://")) return ""
 
-            const client = this.getGeniusClient()
-            const searchedSongs = await client.songs.search(song.originalQuery || `${song.title} ${song.artist}`.trim())
-            let result = ""
-            for (const searchedSong of searchedSongs) {
-                if (searchedSong.url === song.key || searchedSong.id.toString() === song.key || searchedSong.title.toLowerCase() === song.title.toLowerCase()) {
-                    result = await searchedSong.lyrics()
-                    // remove extra song info
-                    result = result.replace(/^[\s\S]*(?:\d*\s*Contributors?|Read More|Lyrics)\s*/i, "").trim()
-                    break
-                }
-            }
-            return result
+            const response = await fetchWithNet(song.key, {
+                headers: { "User-Agent": BROWSER_USER_AGENT }
+            })
+            if (!response.ok) return ""
+
+            const html = await response.text()
+            return extractGeniusLyricsFromHtml(html)
         } catch (err) {
             console.error(err)
             return ""
         }
     }
-
     // HYMNARY
     private static searchHymnary = async (title: string) => {
         try {
             const url = `https://hymnary.org/search?qu=%20tuneTitle%3A${encodeURIComponent(title)}%20media%3Atext%20in%3Atexts&export=csv`
-            const response = await axios.get(url, { timeout: 10000 })
+            const response = await fetchRequest(url, { timeout: 10000 })
             const csv = await response.data
             if (typeof csv !== "string") return []
             const songs = LyricSearch.csvToArray(csv, ",")
@@ -834,7 +805,7 @@ export class LyricSearch {
     private static getHymnary = async (song: LyricSearchResult) => {
         try {
             const url = `https://hymnary.org/text/${song.key}`
-            const response = await axios.get(url, { timeout: 10000 })
+            const response = await fetchRequest(url, { timeout: 10000 })
             const html = await response.data
             if (typeof html !== "string") return ""
             return this.getLyricFromHtml(html, /<div property=['"]text['"]>([\s\S]*?)<\/div>/g)
@@ -858,7 +829,7 @@ export class LyricSearch {
     private static searchLetras = async (title: string) => {
         try {
             const url = `https://solr.sscdn.co/letras/m1/?q=${encodeURIComponent(title)}`
-            const response = await axios.get(url, { timeout: 10000 })
+            const response = await fetchRequest(url, { timeout: 10000 })
             const data = response.data
             if (typeof data !== "string") return []
             const json = JSON.parse(data.replace("LetrasSug(", "").slice(0, -2))

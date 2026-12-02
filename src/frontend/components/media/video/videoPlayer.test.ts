@@ -180,7 +180,8 @@ describe("VideoPlayer state & multi-output fixes", () => {
 
         current = get(h.playingVideos)
         expect(current).toHaveLength(0)
-        expect(audio.pause).toHaveBeenCalledTimes(1)
+        expect(audio.pause).toHaveBeenCalled()
+        expect(audio.paused).toBe(true)
     })
 
     it("merges missing linkedOutputIds when start() overlaps an already-playing entry", async () => {

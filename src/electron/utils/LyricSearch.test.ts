@@ -6,10 +6,8 @@ vi.mock("electron", () => ({
     }
 }))
 
-vi.mock("axios", () => ({
-    default: {
-        get: vi.fn(async () => ({ data: "" }))
-    }
+vi.mock("./requests", () => ({
+    fetchRequest: vi.fn(async () => ({ data: "" }))
 }))
 
 import { LyricSearch, cleanYouTubeDescriptionLyrics, cleanYouTubeSongTitle, extractYouTubeVideoId, parseYouTubeCaptionsJson3, parseYouTubeCaptionsXml, rankYouTubeCaptionTracks } from "./LyricSearch"
