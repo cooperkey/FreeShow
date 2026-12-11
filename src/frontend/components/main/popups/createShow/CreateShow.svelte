@@ -1,7 +1,9 @@
 <script lang="ts">
     import { uid } from "uid"
+    import { Main } from "../../../../../types/IPC/Main"
     import { ShowObj } from "../../../../classes/Show"
     import { convertText, getQuickExample, trimNameFromString } from "../../../../converters/txt"
+    import { requestMain, sendMain } from "../../../../IPC/main"
     import { activePopup, activeProject, activeShow, categories, drawerTabsData, formatNewShow, quickTextCache, shows, special, splitLines } from "../../../../stores"
     import { newToast } from "../../../../utils/common"
     import { translateText } from "../../../../utils/language"
@@ -95,6 +97,42 @@
     let submittedYoutubeUrl = ""
     let youtubeSearchSeq = 0
 
+    let geminiReady = false
+    let geminiChecked = false
+    let showGeminiKeyInput = false
+    let geminiKeyInput = ""
+    let savingGeminiKey = false
+
+    async function checkGeminiStatus() {
+        const status = await requestMain(Main.AI_GET_STATUS, { engineId: "google" })
+        geminiReady = !!status?.google?.ready
+        geminiChecked = true
+    }
+
+    async function saveGeminiKey() {
+        const key = geminiKeyInput.trim()
+        if (!key || savingGeminiKey) return
+
+        savingGeminiKey = true
+        try {
+            const valid = await requestMain(Main.AI_SET_KEY, { providerId: "google", key })
+            if (!valid) {
+                newToast("Invalid Gemini API key")
+                return
+            }
+
+            geminiReady = true
+            geminiChecked = true
+            showGeminiKeyInput = false
+            geminiKeyInput = ""
+            newToast("Gemini API key saved")
+
+            if (submittedYoutubeUrl) youtubeSearchSeq++
+        } finally {
+            savingGeminiKey = false
+        }
+    }
+
     function selectOption(id: string) {
         if (id === "empty") {
             // values.text = ""
@@ -105,6 +143,7 @@
                 youtubeUrl = values.name.trim()
             }
             selectedOption = "youtube"
+            checkGeminiStatus()
         } else {
             selectedOption = id
 
@@ -322,9 +361,42 @@
         </MaterialButton>
     </div>
 
+    {#if geminiChecked && (!geminiReady || showGeminiKeyInput)}
+        <div class="gemini-setup">
+            <div class="youtube-row" style="margin-bottom: 6px;">
+                <MaterialTextInput
+                    id="gemini_api_key"
+                    label="Gemini API key (for video lyrics)"
+                    type="password"
+                    value={geminiKeyInput}
+                    pasteBtn
+                    on:input={(e) => (geminiKeyInput = e.detail || "")}
+                    on:keydown={(e) => {
+                        if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault()
+                            saveGeminiKey()
+                        }
+                    }}
+                />
+                <MaterialButton class="youtube-search-btn" variant="contained" disabled={!geminiKeyInput.trim() || savingGeminiKey} on:click={saveGeminiKey}>
+                    <T id="actions.save" />
+                </MaterialButton>
+            </div>
+            <div class="gemini-meta">
+                <span>Needed to read on-screen or sung lyrics directly from YouTube videos.</span>
+                <MaterialButton style="padding: 2px 8px;font-size: 0.85em;" on:click={() => sendMain(Main.URL, "https://aistudio.google.com/apikey")}>Get free Gemini API key</MaterialButton>
+            </div>
+        </div>
+    {:else if geminiChecked && geminiReady}
+        <div class="gemini-meta" style="margin-bottom: 10px;">
+            <span>Gemini AI video lyric extraction ready.</span>
+            <MaterialButton style="padding: 2px 8px;font-size: 0.85em;" on:click={() => (showGeminiKeyInput = true)}>Change key</MaterialButton>
+        </div>
+    {/if}
+
     {#if submittedYoutubeUrl}
         {#key `${submittedYoutubeUrl}_${youtubeSearchSeq}`}
-            <WebSearch query={submittedYoutubeUrl} on:update={updateLyrics} on:empty={() => (submittedYoutubeUrl = "")} />
+            <WebSearch query={submittedYoutubeUrl} autoExtract on:update={updateLyrics} on:empty={() => (submittedYoutubeUrl = "")} />
         {/key}
     {/if}
 {/if}
@@ -340,5 +412,18 @@
     .youtube-row :global(.youtube-search-btn) {
         height: 50px;
         flex-shrink: 0;
+    }
+
+    .gemini-setup {
+        margin-bottom: 12px;
+    }
+
+    .gemini-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 0.8em;
+        opacity: 0.8;
     }
 </style>

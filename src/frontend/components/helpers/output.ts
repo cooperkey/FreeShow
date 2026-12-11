@@ -826,6 +826,32 @@ export function outputSlideHasContent(output) {
     return !!getSlideText(currentSlide)?.length
 }
 
+// Resolve a slide's explicit aspect ratio unless the output style forces the display's own aspect ratio
+export function resolveSlideAspectRatio(slideResolution: Resolution | undefined | null, outputId = "", styleIdOverride = "", currentOutputs = get(outputs), currentStyles = get(styles)): Resolution | null {
+    if (!slideResolution?.width || !slideResolution?.height) return null
+
+    const resolvedOutputId = outputId || getFirstActiveOutput(currentOutputs)?.id || ""
+    const currentOutput = currentOutputs[resolvedOutputId]
+    const styleId = styleIdOverride || currentOutput?.style || ""
+    const style = styleId ? currentStyles[styleId] || null : null
+    const styleRatio: any = style?.aspectRatio || style?.resolution
+    if (styleRatio?.outputResolutionAsRatio) return null
+
+    return slideResolution
+}
+
+export function getSlideResolution(outputId: string, currentOutputs = get(outputs), currentShows = get(showsCache)): Resolution | null {
+    const outSlide = currentOutputs?.[outputId]?.out?.slide
+    if (!outSlide?.id || outSlide.id === "temp" || outSlide.id === "tempText" || outSlide.type) return null
+
+    const show = currentShows?.[outSlide.id]
+    if (!show) return null
+
+    const slideId = getLayoutRef(outSlide.id, outSlide.layout)[outSlide.index ?? -1]?.id || ""
+    const res = show.slides?.[slideId]?.settings?.resolution
+    return res?.width && res?.height ? res : null
+}
+
 // this actually gets aspect ratio
 export function getResolution(initial: Resolution | undefined | null = null, _updater: any = null, _getSlideRes = false, outputId = "", styleIdOverride = ""): Resolution {
     if (initial?.width) return initial
@@ -849,6 +875,11 @@ export function getResolution(initial: Resolution | undefined | null = null, _up
             width: Math.max(1, bounds.width - cropWidth),
             height: Math.max(1, bounds.height - cropHeight)
         }
+    }
+
+    if (_getSlideRes) {
+        const slideRes = getSlideResolution(outputId)
+        if (slideRes) return slideRes
     }
 
     return styleRatio || { width: 16, height: 9 }
@@ -875,14 +906,16 @@ export function getOutputResolution(outputId: string, _updater = get(outputs), s
     const styleRatioVal: any = currentStyle?.aspectRatio || currentStyle?.resolution
     const cropping = currentOutput?.cropping || currentStyle?.cropping
     const cropKey = cropping ? `${cropping.top || 0}_${cropping.right || 0}_${cropping.bottom || 0}_${cropping.left || 0}` : ""
+    const slideRes = scaled ? getSlideResolution(outputId, _updater) : null
     const styleRatioKey = styleRatioVal ? `${styleRatioVal.width}x${styleRatioVal.height}_${styleRatioVal.outputResolutionAsRatio ? 1 : 0}_${cropKey}` : ""
-    const cacheKey = `${outputId}_${scaled}_${effectiveStyleId}_${styleRatioKey}_${currentOutput?.bounds?.width || 0}_${currentOutput?.bounds?.height || 0}`
+    const slideResKey = slideRes ? `_${slideRes.width}x${slideRes.height}` : ""
+    const cacheKey = `${outputId}_${scaled}_${effectiveStyleId}_${styleRatioKey}${slideResKey}_${currentOutput?.bounds?.width || 0}_${currentOutput?.bounds?.height || 0}`
     const cached = outputResolutionCache.get(cacheKey)
     if (cached) return { ...cached }
 
     const outputRes = clone(currentOutput?.bounds?.width ? currentOutput.bounds : DEFAULT_BOUNDS)
 
-    const styleRatio = getResolution(null, null, false, outputId, styleIdOverride)
+    const styleRatio = getResolution(null, null, scaled, outputId, styleIdOverride)
     const styleAspectRatio = styleRatio.width / styleRatio.height
 
     const defaultRatio = DEFAULT_BOUNDS.width / DEFAULT_BOUNDS.height

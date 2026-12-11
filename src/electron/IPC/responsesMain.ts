@@ -10,7 +10,7 @@ import { Main } from "../../types/IPC/Main"
 import { ToMain } from "../../types/IPC/ToMain"
 import type { ErrorLog, LyricSearchResult, OS } from "../../types/Main"
 import { completeLLM, fetchProviderModels } from "../ai/llm/llmProviders"
-import { setAiKey } from "../ai/setup/aiKeys"
+import { getAiKey, setAiKey } from "../ai/setup/aiKeys"
 import { aiHandleLocalSetup, LocalModelManager } from "../ai/setup/LocalModelManager"
 import { aiGetModelStatus } from "../ai/setup/status"
 import { SpeechToText } from "../ai/stt/SpeechToTextManager"
@@ -29,6 +29,7 @@ import { _store, appDataPath, config, createStores, getStore, getStoreValue, set
 import { captureSlide, doesMediaExist, getThumbnail, getThumbnailFolderPath, pdfToImage, saveImage } from "../data/thumbnails"
 import { OutputHelper } from "../output/OutputHelper"
 import { pptToPdf } from "../output/ppt/pptToPdf"
+import { collectPowerpointFilesFromFolder } from "../output/ppt/pptFolder"
 import { getPresentationApplications, presentationControl, startSlideshow } from "../output/ppt/presentation"
 import { setWebsiteCapture } from "../output/websiteCapture"
 import { closeServers, startServers, updateServerData } from "../servers"
@@ -37,7 +38,7 @@ import { downloadFfmpeg, resolveFfmpegPath } from "../streaming/ffmpegManager"
 import { processAudioData, timecodeStart, timecodeStop, updateTimecodeValue } from "../timecode/timecode"
 import { apiReturnData, emitOSC, startWebSocketAndRest, stopApiListener } from "../utils/api"
 import { closeMain } from "../utils/close"
-import { addToMediaFolder, bundleMediaFiles, createFolder, getDataFolderPath, getDataFolderRoot, getFileInfo, getMediaCodec, getMediaSyncFolderPath, getMediaTracks, getPaths, getSimularPaths, loadFile, loadShowsAsync, locateMediaFile, openInSystem, readExifData, readFile, readFolder, readFolderContent, selectFiles, selectFilesDialog, selectFolder, setMediaSyncFolderPath, writeFile } from "../utils/files"
+import { addToMediaFolder, bundleMediaFiles, createFolder, getDataFolderPath, getDataFolderRoot, getFileInfo, getMediaCodec, getMediaSyncFolderPath, getMediaTracks, getPaths, getSimularPaths, loadFile, loadShowsAsync, locateMediaFile, openInSystem, readExifData, readFile, readFolder, readFolderContent, selectFiles, selectFilesDialog, selectFolder, selectFolderDialog, setMediaSyncFolderPath, writeFile } from "../utils/files"
 import { listGraphicsDevices } from "../utils/gpu"
 import { getMachineId } from "../utils/helpers"
 import { getHidDevices, hidAwaitInput, hidClose } from "../utils/hid"
@@ -304,7 +305,22 @@ export const mainResponses: MainResponses = {
 /// ///////
 
 // IMPORT
-export async function startImport(data: { channel: string; format: { name: string; extensions: string[] } }) {
+export async function startImport(data: { channel: string; format: { name: string; extensions: string[] }; folder?: boolean; createProject?: boolean }) {
+    if (data.folder) {
+        const folderPath = await selectFolderDialog(data.format?.name || "")
+        if (!folderPath) return
+
+        const allowed = data.format?.extensions?.length ? data.format.extensions : ["pptx", "ppt"]
+        const folderFiles = collectPowerpointFilesFromFolder(folderPath, allowed)
+        if (!folderFiles.length) {
+            sendToMain(ToMain.TOAST, "No PowerPoint files found in folder")
+            return
+        }
+
+        importShow(data.channel, folderFiles, { projectName: path.basename(folderPath), createProject: data.createProject })
+        return
+    }
+
     const files: string[] = await selectFilesDialog("", data.format)
 
     const needsFileAndNoFileSelected = data.format.extensions && !files.length
@@ -313,8 +329,8 @@ export async function startImport(data: { channel: string; format: { name: strin
     importShow(data.channel, files || null)
 }
 
-function importFiles(data: { id: string; paths: string[] }) {
-    importShow(data.id, data.paths)
+function importFiles(data: { id: string; paths: string[]; projectName?: string; createProject?: boolean }) {
+    importShow(data.id, data.paths, { projectName: data.projectName, createProject: data.createProject })
 }
 
 // BIBLE
@@ -413,14 +429,27 @@ export const openURL = (url: string) => {
     return
 }
 
+function getGeminiLyricsConfig() {
+    const apiKey = getAiKey("google")
+    const llm = (getStore("SETTINGS") as any)?.ai?.llm
+    const model = llm?.provider === "google" ? llm.model || "" : ""
+    return { apiKey, model }
+}
+
 async function searchLyrics({ artist, title }: { artist: string; title: string }) {
-    const songs = await LyricSearch.search(artist, title)
+    const { apiKey } = getGeminiLyricsConfig()
+    const songs = await LyricSearch.search(artist, title, { hasGeminiKey: !!apiKey })
     return songs
 }
 
 async function getLyrics({ song }: { song: LyricSearchResult }) {
-    const lyrics = await LyricSearch.get(song)
-    return { lyrics, source: song.source, title: song.title, artist: song.artist }
+    const { apiKey, model } = getGeminiLyricsConfig()
+    try {
+        const lyrics = await LyricSearch.get(song, { geminiApiKey: apiKey, geminiModel: model })
+        return { lyrics, source: song.source, title: song.title, artist: song.artist }
+    } catch (err: any) {
+        return { lyrics: "", error: err?.message || "Failed to extract lyrics", source: song.source, title: song.title, artist: song.artist }
+    }
 }
 
 // GET DEVICE MEDIA PERMISSION

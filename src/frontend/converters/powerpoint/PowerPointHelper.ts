@@ -16,6 +16,8 @@ import { getItemText } from "../../components/edit/scripts/textStyle"
 import { clone } from "../../components/helpers/array"
 import { hexToHSL, hexToRgb, hslToHex } from "../../components/helpers/color"
 import { getCustomShapePath, getPresetShapePath, getPresetShapePaths, scalePath, type ShapePath } from "./powerpointShapes"
+import { getPowerPointScale } from "./powerpointScale"
+export { getPowerPointScale }
 
 export interface Relationship {
     id: string // rIdX
@@ -375,13 +377,8 @@ export class PowerPointPackage {
     }
 
     // Compute target-normalized scaling to map original slide pixels -> 1920x1080
-    private targetWidth = 1920
-    private targetHeight = 1080
     private getScale(value: { width?: number; height?: number } | undefined) {
-        const scaleX = value?.width && value.width > 0 ? this.targetWidth / value.width : 1
-        const scaleY = value?.height && value.height > 0 ? this.targetHeight / value.height : 1
-
-        return { x: scaleX, y: scaleY, factor: (scaleX + scaleY) / 2 }
+        return getPowerPointScale(value)
     }
 
     private extraItems: { index: number; item: Item | null }[] = []
@@ -487,7 +484,8 @@ export class PowerPointPackage {
             items,
             bgColor,
             notes,
-            hidden: getAttribute(slide?.json, "show", "p:sld") === "0"
+            hidden: getAttribute(slide?.json, "show", "p:sld") === "0",
+            slideSize: presentation?.slideSize?.width && presentation?.slideSize?.height ? { width: presentation.slideSize.width, height: presentation.slideSize.height } : null
             // presentation,
             // slide,
             // layout,
@@ -498,7 +496,6 @@ export class PowerPointPackage {
             // size,
             // layoutTree: layoutShapes,
             // masterTextStyles,
-            // slideSize: presentation?.slideSize || null
         }
 
         return combined
@@ -1090,7 +1087,7 @@ export class PowerPointPackage {
             // (lines with zero width/height get a minimum item size later)
             const minSize = Math.max(strokeWidth, 4)
             const svgWidth = round(pos.width * ctx.scale.x) || minSize
-            const svgHeight = round(pos.height * ctx.scale.y) || minSize
+            const svgHeight = round(pos.height * ctx.scale.factor) || minSize
 
             const wrapSvg = (shapeName: string, shapeViewBox: string, shapePaths: ShapePath[], fillRule = "") => {
                 const ruleAttr = fillRule ? ` fill-rule="${fillRule}"` : ""
@@ -1327,7 +1324,7 @@ export class PowerPointPackage {
             const emu = raw != null && !isNaN(Number(raw)) ? Number(raw) : isText ? (svgText && (key === "tIns" || key === "bIns") ? 0 : defEmu) : 0
             return round(emuToPixels(emu) * scale)
         }
-        item.style += `padding: ${getPad("tIns", 45720, ctx.scale.y)}px ${getPad("rIns", 91440, ctx.scale.x)}px ${getPad("bIns", 45720, ctx.scale.y)}px ${getPad("lIns", 91440, ctx.scale.x)}px;`
+        item.style += `padding: ${getPad("tIns", 45720, ctx.scale.factor)}px ${getPad("rIns", 91440, ctx.scale.x)}px ${getPad("bIns", 45720, ctx.scale.factor)}px ${getPad("lIns", 91440, ctx.scale.x)}px;`
 
         if (!svgShape && !svgText && shape.name === "p:sp") {
             const fill = getShapeFill()
@@ -1362,9 +1359,10 @@ export class PowerPointPackage {
 
         // some PPT shapes have width or height of 0, which will cause them to not be visible in CSS rendering, set minimum size
         if (svgShape) {
-            const strokeWidth = (getShapeStroke()?.width || 0) * ctx.scale.factor
+            const rawStrokeWidth = getShapeStroke()?.width || 0
+            const strokeWidth = rawStrokeWidth * ctx.scale.factor
             if (!pos.height) {
-                const size = Math.max(strokeWidth, 4)
+                const size = Math.max(rawStrokeWidth * ctx.scale.y, 4)
                 pos.top -= size / 2
                 pos.height = size
             }

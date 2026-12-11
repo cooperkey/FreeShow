@@ -7,7 +7,7 @@
     import Output from "./components/output/Output.svelte"
     import { getStyleResolution } from "./components/slide/getStyleResolution"
     import StageLayout from "./components/stage/StageLayout.svelte"
-    import { currentWindow, livePrepare, outputs, presenting, special, styles } from "./stores"
+    import { currentWindow, livePrepare, outputs, presenting, showsCache, special, styles } from "./stores"
     import { onStreamFrame } from "./utils/streamPort"
     import { StreamCanvasRenderer } from "./components/drawer/live/streamCanvas"
     import { hideDisplay } from "./utils/common"
@@ -21,7 +21,7 @@
     let width = 0
     let height = 0
     let resolution: Resolution = getResolution()
-    $: if ($currentWindow === "output") resolution = getResolution(null, { $outputs, $styles }, true, "", sceneStyleId)
+    $: if ($currentWindow === "output") resolution = getResolution(null, { $outputs, $styles, $showsCache }, true, outputId, sceneStyleId)
 
     // $: outputStyle = getCurrentStyle($styles, $outputs[outputId]?.style)
 

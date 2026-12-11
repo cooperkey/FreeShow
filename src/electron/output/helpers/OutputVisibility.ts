@@ -63,6 +63,12 @@ export class OutputVisibility {
             this.showWindow(window, output.alwaysOnTop !== false)
 
             OutputHelper.Bounds.updateBounds({ id: output.id, bounds })
+            // updateBounds disables move listeners, so sync auto-positioned display bounds to renderer stores
+            const boundsChanged = !output.boundsLocked && (bounds.x !== output.bounds?.x || bounds.y !== output.bounds?.y || bounds.width !== output.bounds?.width || bounds.height !== output.bounds?.height)
+            if (boundsChanged) {
+                const targetDisplay = displays.length ? screen.getDisplayNearestPoint({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }) : null
+                toApp(OUTPUT, { channel: "MOVE", data: { id: output.id, bounds, screen: targetDisplay?.id?.toString() } })
+            }
             return true
         } else {
             this.hideWindow(window, output)

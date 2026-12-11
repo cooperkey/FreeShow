@@ -35,6 +35,7 @@
     import type { Cropping, Resolution } from "../../../types/Settings"
     import { currentWindow, draw, outputs, styles } from "../../stores"
     import { DEFAULT_BOUNDS, getActiveOutputs, getOutputResolution, getResolution } from "../helpers/output"
+    import { computeCroppedStyle } from "./zoomedCropping"
 
     export let id = ""
     $: outputId = id || getActiveOutputs($outputs, true, true, true)[0]
@@ -82,65 +83,8 @@
     $: shouldUseHeightRatio = outputRes.width < outputRes.height && stylesRatio.width > stylesRatio.height && styleAspectRatio === defaultRatio
     $: ratio = Math.max(0.01, shouldUseHeightRatio ? slideHeight / outputRes.height : slideWidth / outputRes.width) / customZoom
 
-    $: croppedStyle = getCropping(cropping, resolution, outputRes, outputResolutionAsRatio)
-    function getCropping(cropping, res, outRes, isOutputResolutionAsRatio = false) {
-        if ($currentWindow !== "output") return ""
-
-        let style = ""
-        if (!cropping || mirror) return ""
-
-        // values may be stored as strings — parse to numbers to avoid string concatenation
-        let top = Number(cropping.top) || 0
-        let bottom = Number(cropping.bottom) || 0
-        let left = Number(cropping.left) || 0
-        let right = Number(cropping.right) || 0
-
-        let minusHeight = top + bottom
-        let minusWidth = right + left
-
-        if (isOutputResolutionAsRatio) {
-            if (!minusHeight && !minusWidth) return ""
-
-            style += `margin-top: ${top}px;`
-            style += `margin-bottom: ${bottom}px;`
-            style += `margin-inline-start: ${left}px;`
-            style += `margin-inline-end: ${right}px;`
-            style += `width: calc(100% - ${minusWidth}px);`
-            style += `height: calc(100% - ${minusHeight}px);`
-            style += `aspect-ratio: auto;`
-
-            return style
-        }
-
-        let paddingSides = 0
-        let paddingTops = 0
-        let slideAR = res.width / res.height
-        let availableWidth = outRes.width - minusWidth
-        let availableHeight = outRes.height - minusHeight
-        let availableAR = availableWidth / availableHeight
-
-        if (availableAR >= slideAR) {
-            // slide is constrained by available height — compute leftover horizontal space on each side
-            paddingSides = (availableWidth - availableHeight * slideAR) / 2
-        } else {
-            // slide is constrained by available width — compute leftover vertical space on each side
-            paddingTops = (availableHeight - availableWidth / slideAR) / 2
-        }
-
-        // nothing to apply
-        if (!minusHeight && !minusWidth && !paddingSides && !paddingTops) return ""
-
-        style += `margin-top: ${top + paddingTops}px;`
-        style += `margin-bottom: ${bottom + paddingTops}px;`
-
-        let totalHorizontalMargin = minusWidth + paddingSides * 2
-        style += `width: calc(100% - ${totalHorizontalMargin}px);`
-        style += `margin-inline-end: ${right + paddingSides}px;`
-        style += `margin-inline-start: ${left + paddingSides}px;`
-        style += `height: auto;`
-
-        return style
-    }
+    $: actualContainerSize = elemWidth && elemHeight ? { width: elemWidth, height: elemHeight } : $outputs[outputId]?.bounds?.width ? $outputs[outputId].bounds : outputRes
+    $: croppedStyle = $currentWindow === "output" && !mirror ? computeCroppedStyle(cropping, resolution, actualContainerSize, outputResolutionAsRatio) : ""
 
     $: alignStyle = align ? ($$props.style?.includes("width") ? `align-items: ${align};` : `justify-content: ${align};`) : ""
 

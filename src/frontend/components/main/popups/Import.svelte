@@ -63,6 +63,7 @@
 
     const powerpoint_options = [
         { name: "info.slides", description: "Imperfect formatting.", icon: "txt", click: pptText },
+        { name: "PowerPoint folder", description: "Import all PowerPoint files from a folder into a project.", icon: "powerpoint", click: () => pptFolder(false) },
         { name: "PDF", description: `Requires LibreOffice${$os.platform === "linux" ? "" : " or PowerPoint"} installed.`, icon: "pdf", click: convertToPdf },
         { name: "PDF (Online)", description: "Requires network connection, and manual steps.", icon: "pdf", click: onlineConvert },
         { name: "Controller (Deprecated)", description: "Requires PowerPoint/Keynote installed. Useful for live streams, but buggy.", icon: "powerkey", click: pptController }
@@ -70,6 +71,10 @@
 
     function pptText() {
         sendMain(Main.IMPORT, { channel: "powerpoint", format: { name: "PowerPoint", extensions: ["ppt", "pptx"] } })
+        activePopup.set(null)
+    }
+    function pptFolder(createProject = false) {
+        sendMain(Main.IMPORT, { channel: "powerpoint", format: { name: "PowerPoint", extensions: ["pptx", "ppt"] }, folder: true, createProject })
         activePopup.set(null)
     }
     function convertToPdf() {
@@ -188,6 +193,11 @@
         {/each}
     </div>
 
+    <MaterialButton style="margin-top: 5px;" variant="outlined" on:click={() => pptFolder(false)}>
+        <Icon id="folder" size={1.2} white />
+        PowerPoint folder
+    </MaterialButton>
+
     <HRule title="settings.text_import" />
 
     <div style="display: flex;gap: 5px;">
@@ -298,6 +308,11 @@
             </InputRow>
         {/each}
     </div>
+
+    <MaterialButton style="margin-top: 5px;" variant="outlined" on:click={() => pptFolder(false)}>
+        <Icon id="folder" size={1.2} white />
+        PowerPoint folder
+    </MaterialButton>
 
     <HRule title="settings.text_import" />
 

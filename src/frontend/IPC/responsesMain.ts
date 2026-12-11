@@ -669,7 +669,7 @@ export const mainResponses: MainResponses = {
             txt: () => convertTexts(data),
             chordpro: () => convertChordPro(data),
             csv: () => convertCSV(data),
-            powerpoint: () => convertPowerpoint(data),
+            powerpoint: () => convertPowerpoint(data, { projectName: a.projectName, createProject: a.createProject }),
             word: () => convertTexts(data),
             // Other programs
             propresenter: () => convertProPresenter(data as { content: any; name: string; extension: string }[]),

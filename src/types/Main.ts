@@ -250,7 +250,7 @@ export interface MainFilePaths {
 }
 
 export type LyricSearchResult = {
-    source: "Genius" | "Hymnary" | "Letras" | "Ultimate Guitar" | "LRCLIB" | "YT Desc" | "YT (en)" | "YT (tl)" | "YT (fil)" | "YT Captions"
+    source: "Genius" | "Hymnary" | "Letras" | "Ultimate Guitar" | "LRCLIB" | "YT Video (AI)" | "YT Desc" | "YT (en)" | "YT (tl)" | "YT (fil)" | "YT Captions"
     key: string
     artist: string
     title: string

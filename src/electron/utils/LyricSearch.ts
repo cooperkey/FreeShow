@@ -1,3 +1,4 @@
+import { googleProvider } from "../ai/llm/providers/google"
 import { fetchRequest } from "./requests"
 import { net } from "electron"
 import type { LyricSearchResult } from "../../types/Main"
@@ -441,15 +442,17 @@ function stripLrcTimestamps(lrc: string): string {
 }
 
 const lyricsSearchCache: Map<string, LyricSearchResult[]> = new Map()
+const youtubeAiLyricsCache: Map<string, string> = new Map()
+
 export class LyricSearch {
-    static search = async (artist: string, title: string): Promise<LyricSearchResult[]> => {
+    static search = async (artist: string, title: string, options: { hasGeminiKey?: boolean } = {}): Promise<LyricSearchResult[]> => {
         const ytId = extractYouTubeVideoId(title) || extractYouTubeVideoId(artist)
-        const cacheKey = ytId ? `yt:${ytId}` : artist + title
+        const cacheKey = ytId ? `yt:${ytId}${options.hasGeminiKey ? ":ai" : ""}` : artist + title
         if (lyricsSearchCache.has(cacheKey)) return lyricsSearchCache.get(cacheKey)!
 
         let joinedResults: LyricSearchResult[] = []
         if (ytId) {
-            joinedResults = await LyricSearch.searchYouTube(ytId, title || artist)
+            joinedResults = await LyricSearch.searchYouTube(ytId, title || artist, options)
         } else {
             const results = await Promise.all([LyricSearch.searchLRCLIB(artist, title), LyricSearch.searchGenius(artist, title), LyricSearch.searchUltimateGuitar(artist, title), LyricSearch.searchLetras(title), LyricSearch.searchHymnary(title)])
             joinedResults = results.flat()
@@ -461,7 +464,8 @@ export class LyricSearch {
         return joinedResults
     }
 
-    static get(song: LyricSearchResult) {
+    static get(song: LyricSearchResult, options: { geminiApiKey?: string; geminiModel?: string } = {}) {
+        if (song.source === "YT Video (AI)") return LyricSearch.getYouTubeAiLyrics(song, options.geminiApiKey || "", options.geminiModel || "")
         if (song.lyrics) return Promise.resolve(song.lyrics)
         if (song.source === "LRCLIB") return LyricSearch.getLRCLIB(song)
         if (song.source === "Genius") return LyricSearch.getGenius(song)
@@ -469,6 +473,18 @@ export class LyricSearch {
         else if (song.source === "Letras") return LyricSearch.getLetras(song)
         else if (song.source === "Ultimate Guitar") return LyricSearch.getUltimateGuitar(song)
         return Promise.resolve("")
+    }
+
+    private static getYouTubeAiLyrics = async (song: LyricSearchResult, apiKey: string, model: string): Promise<string> => {
+        const videoId = song.key.replace(/^yt-ai:/, "") || extractYouTubeVideoId(song.originalQuery || "") || ""
+        if (!videoId) throw new Error("Invalid YouTube video ID")
+        if (youtubeAiLyricsCache.has(videoId)) return youtubeAiLyricsCache.get(videoId)!
+
+        const lyrics = await googleProvider.extractYouTubeLyrics(videoId, apiKey, model)
+        if (!lyrics) throw new Error("No lyrics found in this YouTube video")
+
+        youtubeAiLyricsCache.set(videoId, lyrics)
+        return lyrics
     }
 
     // YOUTUBE
@@ -547,7 +563,7 @@ export class LyricSearch {
         }
     }
 
-    private static searchYouTube = async (videoId: string, originalQuery: string): Promise<LyricSearchResult[]> => {
+    private static searchYouTube = async (videoId: string, originalQuery: string, options: { hasGeminiKey?: boolean } = {}): Promise<LyricSearchResult[]> => {
         const playerData = await LyricSearch.fetchInnerTubePlayer(videoId, "ANDROID")
         let videoDetails = playerData?.videoDetails || null
         let captionTracks: any[] = playerData?.captions?.playerCaptionsTracklistRenderer?.captionTracks || []
@@ -588,6 +604,16 @@ export class LyricSearch {
 
         const cleanTitle = cleanYouTubeSongTitle(rawTitle) || rawTitle || `YouTube (${videoId})`
         const results: LyricSearchResult[] = []
+
+        if (options.hasGeminiKey) {
+            results.push({
+                source: "YT Video (AI)",
+                key: `yt-ai:${videoId}`,
+                artist: author || "YouTube",
+                title: cleanTitle,
+                originalQuery
+            })
+        }
 
         // Tier 1: Description lyrics
         const descLyrics = cleanYouTubeDescriptionLyrics(videoDetails?.shortDescription || "")

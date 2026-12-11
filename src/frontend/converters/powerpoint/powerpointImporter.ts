@@ -2,8 +2,10 @@ import { get } from "svelte/store"
 import { uid } from "uid"
 import type { Show, Slide, SlideData } from "../../../types/Show"
 import { ShowObj } from "../../classes/Show"
+import { history } from "../../components/helpers/history"
 import { checkName } from "../../components/helpers/show"
-import { activePopup, alertMessage, drawerTabsData } from "../../stores"
+import { activePage, activePopup, activeProject, activeRename, activeShow, alertMessage, drawerTabsData, editingProjectTemplate, projects, projectTemplates, projectView } from "../../stores"
+import { newToast } from "../../utils/common"
 import { translateText } from "../../utils/language"
 import { createCategory, setTempShows } from "../importHelpers"
 import { PowerPointPackage } from "./PowerPointHelper"
@@ -12,7 +14,7 @@ import { PowerPointPackage } from "./PowerPointHelper"
 // item/line background, some text color incorrect
 // extract embedded videos/audio
 
-export function convertPowerpoint(files: any[]) {
+export function convertPowerpoint(files: any[], options: { projectName?: string; createProject?: boolean } = {}) {
     activePopup.set("alert")
     alertMessage.set("popup.importing")
 
@@ -51,10 +53,12 @@ export function convertPowerpoint(files: any[]) {
                 // hidden PowerPoint slides are disabled
                 const layoutData = { transition: { type: "none", duration: 0, easing: "linear" } as const, ...(slide.hidden ? { disabled: true } : {}) }
 
+                const slideResolution = slide.slideSize?.width && slide.slideSize?.height ? { width: slide.slideSize.width, height: slide.slideSize.height } : undefined
+
                 slides[id] = {
                     group: !firstSlideId ? "." : null,
                     color: null,
-                    settings: { color: slide.bgColor || "" },
+                    settings: { color: slide.bgColor || "", ...(slideResolution ? { resolution: slideResolution } : {}) },
                     notes: slide.notes,
                     items: slide.items
                 }
@@ -92,6 +96,50 @@ export function convertPowerpoint(files: any[]) {
 
             tempShows.push({ id: uid(), show })
         })
+
+        if (!tempShows.length) {
+            activePopup.set(null)
+            return
+        }
+
+        const isTemplate = !!get(editingProjectTemplate)
+        const currentProjectId = isTemplate ? get(editingProjectTemplate) : get(activeProject)
+        const hasOpenProject = !!currentProjectId && (isTemplate || !get(projectView))
+
+        if (options.createProject || (options.projectName && !hasOpenProject)) {
+            history({ id: "SHOWS", newData: { data: tempShows, replace: true }, location: { page: "show" } })
+
+            const projectId = uid()
+            const project = {
+                name: options.projectName || tempShows[0].show.name,
+                parent: "/",
+                shows: tempShows.map(({ id }) => ({ id, type: "show" as const })),
+                created: Date.now(),
+                modified: Date.now(),
+                used: Date.now()
+            }
+            projectView.set(false)
+            history({ id: "UPDATE", newData: { data: project }, oldData: { id: projectId }, location: { page: "show", id: "project" } })
+            activeRename.set(null)
+            activePage.set("show")
+            activeShow.set({ id: tempShows[0].id, type: "show", index: 0 })
+            activePopup.set(null)
+            newToast("main.finished")
+            return
+        }
+
+        if (hasOpenProject && (options.projectName || tempShows.length > 1)) {
+            history({ id: "SHOWS", newData: { data: tempShows, replace: true }, location: { page: "show" } })
+
+            const projectShows = (isTemplate ? get(projectTemplates)[currentProjectId] : get(projects)[currentProjectId])?.shows || []
+            const newItems = tempShows.map(({ id }) => ({ id, type: "show" as const }))
+            history({ id: "UPDATE", newData: { key: "shows", data: [...projectShows, ...newItems] }, oldData: { id: currentProjectId }, location: { page: "show", id: isTemplate ? "project_template" : "project_ref" } })
+            activePage.set("show")
+            activeShow.set({ id: tempShows[0].id, type: "show", index: projectShows.length })
+            activePopup.set(null)
+            newToast("main.finished")
+            return
+        }
 
         setTempShows(tempShows)
     }, 10)

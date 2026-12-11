@@ -1,6 +1,6 @@
 <script lang="ts">
     import type { Item, Slide } from "../../../../types/Show"
-    import { activeEdit, activeShow, isOptimizedMode, openToolsTab, os, outputs, showsCache, templates, variables } from "../../../stores"
+    import { activeEdit, activeShow, isOptimizedMode, openToolsTab, os, outputs, showsCache, styles, templates, variables } from "../../../stores"
     import { startResizing } from "../../../utils/cursor"
     import { translateText } from "../../../utils/language"
     import { getAccess } from "../../../utils/profile"
@@ -8,7 +8,7 @@
     import { isCroppedItem } from "../../helpers/cropping"
     import { history } from "../../helpers/history"
     import { getExtension, getFileName, getMediaType } from "../../helpers/media"
-    import { getFirstActiveOutput, getOutputResolution, percentageStylePos } from "../../helpers/output"
+    import { getFirstActiveOutput, getOutputResolution, percentageStylePos, resolveSlideAspectRatio } from "../../helpers/output"
     import { isSlideLocked } from "../../helpers/show"
     import { createCSSVariables } from "../../helpers/showActions"
     import { getItemStyle, getStyles } from "../../helpers/style"
@@ -179,9 +179,10 @@
     }
 
     $: customOutputId = getFirstActiveOutput($outputs)?.id || ""
-    function getCustomStyle(style: string, outputId = "") {
+    function getCustomStyle(style: string, outputId = "", _updater: any = null) {
         if (outputId) {
-            let outputResolution = getOutputResolution(outputId, $outputs, true)
+            const slideRes = resolveSlideAspectRatio(slide?.settings?.resolution, outputId, "", $outputs, $styles)
+            const outputResolution = slideRes || getOutputResolution(outputId, $outputs, true)
             style = percentageStylePos(style, outputResolution)
         }
 
@@ -265,7 +266,7 @@
     class:isOptimized
     class:showOverflow={item?.type === "table" || cropActive}
     class:isShiftPressed
-    style="{plain ? 'width: 100%;' : `${getCustomStyle(getItemStyle(item?.style, isCroppedItem(item)), customOutputId)}; outline: ${3 / ratio}px solid rgb(255 255 255 / 0.2);z-index: ${index + 1 + ($activeEdit.items.includes(index) ? 100 : 0)};${filter ? 'filter: ' + filter + ';' : ''}${backdropFilter ? 'backdrop-filter: ' + backdropFilter + ';' : ''}`}{cssVariables}{fixedWidth}"
+    style="{plain ? 'width: 100%;' : `${getCustomStyle(getItemStyle(item?.style, isCroppedItem(item)), customOutputId, { $styles, slide })}; outline: ${3 / ratio}px solid rgb(255 255 255 / 0.2);z-index: ${index + 1 + ($activeEdit.items.includes(index) ? 100 : 0)};${filter ? 'filter: ' + filter + ';' : ''}${backdropFilter ? 'backdrop-filter: ' + backdropFilter + ';' : ''}`}{cssVariables}{fixedWidth}"
     data-index={index}
     on:mousedown={mousedown}
     on:dblclick={dblclick}

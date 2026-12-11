@@ -239,6 +239,10 @@
         sendMain(Main.IMPORT, { channel: "freeshow_project", format: { extensions, name } })
     }
 
+    function importPowerpointFolder() {
+        sendMain(Main.IMPORT, { channel: "powerpoint", format: { name: "PowerPoint", extensions: ["pptx", "ppt"] }, folder: true, createProject: true })
+    }
+
     let contentScrollElem: HTMLElement | undefined
     let listScrollY = 0
     let isScrollbarVisible = true
@@ -571,6 +575,10 @@
                         <div class="actionType">
                             <Icon id="folder" size={0.7} white />
                         </div>
+                    </MaterialButton>
+
+                    <MaterialButton variant="outlined" icon="folder" title="Import a folder of PowerPoint files as a new project" on:click={importPowerpointFolder} white>
+                        PowerPoint folder
                     </MaterialButton>
 
                     {#if $providerConnections.planningcenter}

@@ -92,7 +92,7 @@ const specialImports = {
     }
 }
 
-export async function importShow(id: string, files: string[] | null) {
+export async function importShow(id: string, files: string[] | null, options: { projectName?: string; createProject?: boolean } = {}) {
     if (!files?.length) return
 
     let importId = id
@@ -118,6 +118,13 @@ export async function importShow(id: string, files: string[] | null) {
         return
     }
 
+    const importPayload = (payloadData: (FileData | string)[]) => ({
+        channel: id,
+        data: payloadData,
+        ...(options.projectName ? { projectName: options.projectName } : {}),
+        ...(options.createProject ? { createProject: options.createProject } : {})
+    })
+
     const zip = ["zip", "probundle", "vpc", "qsp"]
     const zipFiles = files.filter((a) => zip.includes(a.slice(a.lastIndexOf(".") + 1).toLowerCase()))
     if (zipFiles.length) {
@@ -127,7 +134,7 @@ export async function importShow(id: string, files: string[] | null) {
                 const customContent = await checkSpecial(fileData as FileData)
                 if (customContent) (fileData as FileData).content = customContent
             }
-            sendToMain(ToMain.IMPORT2, { channel: id, data })
+            sendToMain(ToMain.IMPORT2, importPayload(data))
         }
         return
     }
@@ -148,7 +155,7 @@ export async function importShow(id: string, files: string[] | null) {
         data = (data as FileData[]).map((file) => ({ ...file, type: detectFileType(file.content as string) }))
     }
 
-    sendToMain(ToMain.IMPORT2, { channel: id, data })
+    sendToMain(ToMain.IMPORT2, importPayload(data))
 }
 
 async function readFile(filePath: string, encoding: BufferEncoding = "utf8", id?: string) {

@@ -207,8 +207,8 @@ export interface MainSendPayloads {
     [Main.LOG]: any
     /////
     [Main.GET_CONFIG_DATA]: { key: string }
-    [Main.IMPORT]: { channel: string; format: { name: string; extensions: string[] } }
-    [Main.IMPORT_FILES]: { id: string; paths: string[] }
+    [Main.IMPORT]: { channel: string; format: { name: string; extensions: string[] }; folder?: boolean; createProject?: boolean }
+    [Main.IMPORT_FILES]: { id: string; paths: string[]; projectName?: string; createProject?: boolean }
     [Main.BIBLE]: { id: string; name: string }
     [Main.SHOW]: { id: string; name: string }
     [Main.SAVE]: SaveData
@@ -384,7 +384,7 @@ export interface MainReturnPayloads {
     [Main.GET_MIDI_OUTPUTS]: { name: string }[]
     [Main.GET_MIDI_INPUTS]: { name: string }[]
     [Main.GET_HID_DEVICES]: Promise<any[]>
-    [Main.GET_LYRICS]: Promise<{ lyrics: string; source: string; title: string; artist: string }>
+    [Main.GET_LYRICS]: Promise<{ lyrics: string; source: string; title: string; artist: string; error?: string }>
     [Main.SEARCH_LYRICS]: Promise<LyricSearchResult[]>
     [Main.GET_SIMILAR]: { path: string; name: string }[]
     [Main.RESTORE_CLOUD_BACKUP]: Promise<{ success: boolean; error?: string }>

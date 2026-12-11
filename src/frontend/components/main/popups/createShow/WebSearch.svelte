@@ -13,9 +13,11 @@
     import Loader from "../../Loader.svelte"
 
     export let query: string
+    export let autoExtract = false
 
     let songs: LyricSearchResult[] | null = null
     let loading = false
+    let loadingMessage = ""
     let requestId = 0
     let isDestroyed = false
 
@@ -35,6 +37,7 @@
 
         const currentRequest = ++requestId
         loading = true
+        loadingMessage = ""
         songs = null
 
         const raw = await requestMain(Main.SEARCH_LYRICS, { artist, title }, undefined, 20000)
@@ -53,19 +56,27 @@
         if (!data.length) {
             newToast("empty.search")
             dispatch("empty")
+            return
+        }
+
+        if (autoExtract && data[0]?.source === "YT Video (AI)") {
+            getLyrics(data[0])
         }
     }
 
     async function getLyrics(song: LyricSearchResult) {
         const currentRequest = ++requestId
         loading = true
+        loadingMessage = song.source === "YT Video (AI)" ? "Extracting lyrics from YouTube video..." : ""
 
-        const data = await requestMain(Main.GET_LYRICS, { song }, undefined, 20000)
+        const timeout = song.source === "YT Video (AI)" ? 95000 : 20000
+        const data = await requestMain(Main.GET_LYRICS, { song }, undefined, timeout)
         if (isDestroyed || currentRequest !== requestId) return
 
         loading = false
-        if (!data) {
-            newToast("toast.lyrics_undefined")
+        loadingMessage = ""
+        if (!data || data.error) {
+            newToast(data?.error || "toast.lyrics_undefined")
             return
         }
 
@@ -133,8 +144,11 @@
 </script>
 
 {#if loading}
-    <Center style="overflow: hidden;">
+    <Center style="overflow: hidden;flex-direction: column;gap: 10px;">
         <Loader />
+        {#if loadingMessage}
+            <p style="font-size: 0.85em;opacity: 0.75;">{loadingMessage}</p>
+        {/if}
     </Center>
 {:else if songs !== null}
     <div class="header">

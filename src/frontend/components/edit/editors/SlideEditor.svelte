@@ -12,7 +12,7 @@
     import T from "../../helpers/T.svelte"
     import { history } from "../../helpers/history"
     import { getExtension, getMedia, getMediaFileFromClipboard, getMediaLayerType, getMediaStyle, getMediaType, getThumbnailPath, mediaSize } from "../../helpers/media"
-    import { getFirstActiveOutput, getResolution, getSlideFilter } from "../../helpers/output"
+    import { getFirstActiveOutput, getResolution, getSlideFilter, resolveSlideAspectRatio } from "../../helpers/output"
     import { getLayoutRef, isSlideLocked } from "../../helpers/show"
     import { _show } from "../../helpers/shows"
     import { getStyles } from "../../helpers/style"
@@ -57,7 +57,7 @@
     let width = 0
     let height = 0
     // Slide?.settings?.resolution
-    $: resolution = getResolution(null, { $outputs, $styles })
+    $: resolution = getResolution(resolveSlideAspectRatio(Slide?.settings?.resolution, "", "", $outputs, $styles), { $outputs, $styles })
 
     let ratio = 1
 

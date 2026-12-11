@@ -10,7 +10,9 @@ vi.mock("./requests", () => ({
     fetchRequest: vi.fn(async () => ({ data: "" }))
 }))
 
+import { cleanGeminiExtractedLyrics } from "../ai/llm/providers/google"
 import { LyricSearch, cleanYouTubeDescriptionLyrics, cleanYouTubeSongTitle, extractYouTubeVideoId, parseYouTubeCaptionsJson3, parseYouTubeCaptionsXml, rankYouTubeCaptionTracks } from "./LyricSearch"
+import { fetchRequest } from "./requests"
 
 function makeUgHtml(results: any[]) {
     const encoded = JSON.stringify({ store: { page: { data: { results } } } })
@@ -430,5 +432,121 @@ describe("LyricSearch cache & LRCLIB integration", () => {
         expect(ug).toHaveLength(2)
         expect(ug.map((r) => r.key)).toEqual(["https://ug/kr1", "https://ug/kr2"])
         await expect(LyricSearch.get(ug[0])).resolves.toBe("CLine & 1")
+    })
+})
+
+describe("YouTube Gemini AI video lyric extraction", () => {
+    const originalFetch = globalThis.fetch
+
+    beforeEach(() => {
+        vi.restoreAllMocks()
+        vi.mocked(fetchRequest).mockReset()
+    })
+
+    afterEach(() => {
+        globalThis.fetch = originalFetch
+    })
+
+    it("cleans markdown fences/preamble and rejects NO_LYRICS or trivial output", () => {
+        const fenced = "Here are the lyrics:\n```text\n[Verse 1]\nHesus Ikaw ang buhay ko\nSa 'Yo lamang ang papuri ko\n```"
+        expect(cleanGeminiExtractedLyrics(fenced)).toBe("[Verse 1]\nHesus Ikaw ang buhay ko\nSa 'Yo lamang ang papuri ko")
+        expect(cleanGeminiExtractedLyrics("NO_LYRICS")).toBe("")
+        expect(cleanGeminiExtractedLyrics("Short line")).toBe("")
+    })
+
+    it("prepends YT Video (AI) at index 0 when Gemini key is available and caches AI searches separately", async () => {
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input)
+            if (url.includes("youtube.com/youtubei/v1/player")) {
+                return new Response(
+                    JSON.stringify({
+                        videoDetails: {
+                            title: "Worship Song (Official Lyric Video)",
+                            author: "Church Music",
+                            shortDescription: ""
+                        }
+                    }),
+                    { status: 200 }
+                )
+            }
+            if (url.startsWith("https://lrclib.net/api/search")) return new Response(JSON.stringify([]), { status: 200 })
+            if (url.startsWith("https://www.ultimate-guitar.com/search.php")) return new Response("", { status: 404 })
+            if (url.startsWith("https://genius.com/api/search/song")) return new Response(JSON.stringify({ response: { sections: [] } }), { status: 200 })
+            return new Response("", { status: 404 })
+        }) as any
+
+        const noKeyResults = await LyricSearch.search("", "https://www.youtube.com/watch?v=AiCacheVid1", { hasGeminiKey: false })
+        expect(noKeyResults.some((r) => r.source === "YT Video (AI)")).toBe(false)
+
+        const aiResults = await LyricSearch.search("", "https://www.youtube.com/watch?v=AiCacheVid1", { hasGeminiKey: true })
+        expect(aiResults[0]).toMatchObject({
+            source: "YT Video (AI)",
+            key: "yt-ai:AiCacheVid1",
+            title: "Worship Song",
+            artist: "Church Music"
+        })
+    })
+
+    it("calls Gemini with YouTube file_data + fps, caches success, handles 400 metadata retry and 404 model fallback", async () => {
+        const fetchMock = vi.mocked(fetchRequest)
+        const calledModels: string[] = []
+        const sentBodies: any[] = []
+
+        fetchMock.mockImplementation(async (url: string, opts: any) => {
+            const modelMatch = /\/models\/([^:]+):generateContent/.exec(url)
+            const model = modelMatch ? decodeURIComponent(modelMatch[1]) : ""
+            calledModels.push(model)
+            sentBodies.push(opts?.body)
+
+            if (model === "gemini-2.5-flash") {
+                const err: any = new Error("HTTP 404")
+                err.response = { status: 404, data: { error: { message: "Model not found" } } }
+                throw err
+            }
+            if (model === "gemini-3.1-flash-lite" && opts?.body?.contents?.[0]?.parts?.[0]?.video_metadata) {
+                const err: any = new Error("HTTP 400")
+                err.response = { status: 400, data: { error: { message: "video_metadata fps is not supported" } } }
+                throw err
+            }
+
+            return {
+                status: 200,
+                headers: new Headers(),
+                data: {
+                    candidates: [
+                        {
+                            finishReason: "STOP",
+                            content: {
+                                parts: [{ text: "[Verse 1]\nTanging Ikaw lamang Hesus\nSa piling Mo ay may galak" }]
+                            }
+                        }
+                    ]
+                }
+            }
+        })
+
+        const item = {
+            source: "YT Video (AI)" as const,
+            key: "yt-ai:AiExtract01",
+            artist: "Worship Channel",
+            title: "Tanging Ikaw"
+        }
+
+        const firstLyrics = await LyricSearch.get(item, { geminiApiKey: "test-key" })
+        expect(firstLyrics).toBe("[Verse 1]\nTanging Ikaw lamang Hesus\nSa piling Mo ay may galak")
+        expect(calledModels).toEqual(["gemini-2.5-flash", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite"])
+        expect(sentBodies[0].contents[0].parts[0]).toEqual({
+            file_data: { file_uri: "https://www.youtube.com/watch?v=AiExtract01" },
+            video_metadata: { fps: 0.5 }
+        })
+        expect(sentBodies[2].contents[0].parts[0]).toEqual({
+            file_data: { file_uri: "https://www.youtube.com/watch?v=AiExtract01" }
+        })
+
+        // Second call hits youtubeAiLyricsCache without calling fetchRequest again
+        const callsBefore = fetchMock.mock.calls.length
+        const cachedLyrics = await LyricSearch.get(item, { geminiApiKey: "test-key" })
+        expect(cachedLyrics).toBe(firstLyrics)
+        expect(fetchMock.mock.calls.length).toBe(callsBefore)
     })
 })

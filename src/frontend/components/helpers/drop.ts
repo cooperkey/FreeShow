@@ -3,13 +3,13 @@ import type { History } from "../../../types/History"
 import { Main } from "../../../types/IPC/Main"
 import type { DropData, SelectIds } from "../../../types/Main"
 import type { ProjectShowRef } from "../../../types/Projects"
-import { requestMain } from "../../IPC/main"
+import { requestMain, sendMain } from "../../IPC/main"
 import { activePage, activeProject, playerVideos, projects, selected } from "../../stores"
 import { dropActions } from "./dropActions"
 import { history } from "./history"
 import { addToPos } from "./mover"
 import { deselect } from "./select"
-import { getFileName } from "./media"
+import { getExtension, getFileName } from "./media"
 
 export type DropAreas = "all_slides" | "slides" | "slide" | "edit" | "shows" | "project" | "projects" | "overlays" | "templates" | "scenes" | "navigation" | "audio_playlist" | "effects_library"
 
@@ -86,11 +86,34 @@ export async function projectDropFolders(filePaths: string[], index = -1) {
     const folders = stats.filter((a) => a?.folder)
     if (!folders.length) return
 
+    const mediaFolders: typeof folders = []
+    for (const folder of folders) {
+        if (!folder?.path) continue
+        const content = await requestMain(Main.READ_FOLDER, { path: folder.path })
+        const pptFiles = Object.values(content || {})
+            .filter((entry: any) => {
+                if (!entry || entry.isFolder || !entry.path || !entry.name) return false
+                if (entry.name.startsWith(".") || entry.name.startsWith("~$")) return false
+                const ext = getExtension(entry.name)
+                return ext === "pptx" || ext === "ppt"
+            })
+            .sort((a: any, b: any) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }))
+            .map((entry: any) => entry.path as string)
+
+        if (pptFiles.length) {
+            sendMain(Main.IMPORT_FILES, { id: "powerpoint", paths: pptFiles, projectName: getFileName(folder.path) })
+        } else {
+            mediaFolders.push(folder)
+        }
+    }
+
+    if (!mediaFolders.length) return
+
     const projectId = get(activeProject)
     if (!projectId) return
 
     const currentProjectItems = get(projects)[projectId]?.shows || []
-    const newProjectItems: ProjectShowRef[] = folders.map((a) => ({ type: "folder", id: a!.path, name: getFileName(a!.path) }))
+    const newProjectItems: ProjectShowRef[] = mediaFolders.map((a) => ({ type: "folder", id: a!.path, name: getFileName(a!.path) }))
 
     const data = addToPos(currentProjectItems, newProjectItems, index < 0 ? currentProjectItems.length : index)
     history({ id: "UPDATE", newData: { key: "shows", data }, oldData: { id: projectId }, location: { page: "show", id: "project_ref" } })

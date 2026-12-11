@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy } from "svelte"
     import { OUTPUT } from "../../../../types/Channels"
-    import { capturedOutputs, livePrepare, outputs, styles } from "../../../stores"
+    import { capturedOutputs, livePrepare, outputs, showsCache, styles } from "../../../stores"
     import { onStreamFrame } from "../../../utils/streamPort"
     import { send } from "../../../utils/request"
     import { StreamCanvasRenderer } from "../../drawer/live/streamCanvas"
@@ -20,7 +20,7 @@
 
     $: sceneStyleId = $outputs[outputId]?.out?.scene?.style
 
-    $: resolution = getResolution(null, [$outputs, $styles], false, outputId, sceneStyleId)
+    $: resolution = getResolution(null, [$outputs, $styles, $showsCache], true, outputId, sceneStyleId)
     let width = 0
     let height = 0
 

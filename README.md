@@ -67,12 +67,108 @@ Head over to [FreeShow on Transifex](https://app.transifex.com/nettbiter/freesho
 You are welcome to contribute to the code!
 
 1. Clone the code in this repo
-2. Install [Node.js](https://nodejs.org/en/download/)
+2. Install [Node.js 22 LTS](https://nodejs.org/en/download/) (`>=22.12.0`)
 3. Install [Python 3.12](https://www.python.org/downloads/), and the [`setuptools`](https://pypi.org/project/setuptools/) package
-4. On Windows, download [Visual Studio](https://visualstudio.microsoft.com/downloads/) and install "Desktop development with C++", also select the "Windows 10 SDK"
+4. On Windows, download [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) and install the **"Desktop development with C++"** workload (including the **Windows 10/11 SDK**)
 5. On Debian/Ubuntu, install the native build dependencies: `sudo apt-get install build-essential pkg-config libfontconfig1-dev libudev-dev libusb-1.0-0-dev`
 6. In the terminal, run: `npm install`
 7. To start the app, run: `npm start`
+
+## Build & Install Locally (Windows, macOS, Linux)
+
+These steps compile a local installer/executable without GitHub Actions using `config/building/electron-builder.local.yaml`.
+
+### Prerequisites (All Platforms)
+
+- **Node.js 22 LTS** (`>=22.12.0`). Avoid bleeding-edge Node versions (e.g. Node 26 / npm 12+), which can break native module builds.
+- **Python 3.12** with `setuptools` (required by `node-gyp`).
+- **Git**: if you do not have GitHub SSH keys configured, rewrite SSH GitHub dependency URLs to HTTPS once:
+
+```bash
+git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+git config --global url."https://github.com/".insteadOf "ssh://github.com/"
+```
+
+> **Note (YouTube Lyric Extraction):** Direct lyric extraction from YouTube URLs uses Google Gemini. You can paste a free Gemini API key directly in **New Show → YouTube** (it is saved automatically).
+
+### Windows (x64)
+
+1. Install **Visual Studio 2022 Build Tools** with the **"Desktop development with C++"** workload and **Windows 10/11 SDK**.
+2. Open PowerShell in the cloned repo (use `npm.cmd` if PowerShell execution policy blocks `npm.ps1`):
+
+```powershell
+npm.cmd ci
+# If using npm 12+, run instead: npm.cmd ci --allow-git=all
+npm.cmd run release:local
+```
+
+3. **If `grandiose` fails with `Cannot open include file: 'Processing.NDI.Lib.h'`**, download its NDI headers/libs and rebuild native deps:
+
+```powershell
+cd node_modules\grandiose
+node ndi.js
+cd ..\..
+npx.cmd electron-builder install-app-deps
+npm.cmd run release:local
+```
+
+4. Run the generated `.exe` installer in `dist/`.
+
+### macOS (Intel `x64` & Apple Silicon `arm64`)
+
+1. Install Xcode Command Line Tools:
+
+```bash
+xcode-select --install
+```
+
+2. Install dependencies, build, and package for your Mac's architecture:
+
+```bash
+npm ci
+npm install --no-save dmg-license
+npm run build
+
+# Intel Mac (x64):
+CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --config config/building/electron-builder.local.yaml --mac --x64 --publish never && node scripts/cleanBuilds.js
+
+# Apple Silicon Mac (arm64):
+CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --config config/building/electron-builder.local.yaml --mac --arm64 --publish never && node scripts/cleanBuilds.js
+```
+
+3. Open the `.dmg` in `dist/` matching your CPU (`-x64.dmg` for Intel, `-arm64.dmg` for Apple Silicon — launching the wrong architecture fails with error `-10661`) and drag `FreeShow.app` into `/Applications`.
+4. If macOS Gatekeeper warns about the unsigned local build, clear the quarantine attribute:
+
+```bash
+xattr -cr /Applications/FreeShow.app
+```
+
+### Linux (x64 / arm64)
+
+1. Install native build dependencies (Debian/Ubuntu):
+
+```bash
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libfontconfig1-dev libudev-dev libusb-1.0-0-dev
+```
+
+2. Install dependencies and build:
+
+```bash
+npm ci
+npm run release:local
+```
+
+3. Install or run the package from `dist/`:
+
+```bash
+# AppImage
+chmod +x dist/FreeShow-*.AppImage
+./dist/FreeShow-*.AppImage
+
+# Or Debian/Ubuntu .deb
+sudo apt install ./dist/FreeShow-*.deb
+```
 
 ## Join us on Slack
 
