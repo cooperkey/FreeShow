@@ -16,6 +16,7 @@ import { getItemText } from "../../components/edit/scripts/textStyle"
 import { clone } from "../../components/helpers/array"
 import { hexToHSL, hexToRgb, hslToHex } from "../../components/helpers/color"
 import { getCustomShapePath, getPresetShapePath, getPresetShapePaths, scalePath, type ShapePath } from "./powerpointShapes"
+import { parsePowerPointFont, resolveTextOutline } from "./powerpointFont"
 import { getPowerPointScale } from "./powerpointScale"
 export { getPowerPointScale }
 
@@ -586,7 +587,7 @@ export class PowerPointPackage {
         }
 
         function getTypeface(typeface: string) {
-            if (!typeface) return ""
+            if (!typeface) return parsePowerPointFont("")
 
             if (typeface.startsWith("+")) {
                 // const isMajor = typeface.startsWith("+mj")
@@ -597,16 +598,10 @@ export class PowerPointPackage {
                 if (key === "lt") key = "latin"
 
                 const value = getAttribute(themeFont, "typeface", "a:" + key)
-                return value
+                return parsePowerPointFont(value)
             }
 
-            // See fonts.ts:252
-            // trim subfamily names (e.g. "Bold", "Italic") since these are usually represented as separate attributes in PowerPoint and not part of the font name
-            const subfamilyIndicators = ["bold", "italic", "oblique", "regular", "light", "thin", "black", "heavy", "narrow", "condensed", "extended", "semi", "demi", "ultra", "medium", "normal"]
-            const regex = new RegExp(`\\b(${subfamilyIndicators.join("|")})\\b`, "gi")
-            typeface = typeface.replace(regex, "").replace(/\s+/g, " ").trim()
-
-            return typeface
+            return parsePowerPointFont(typeface)
         }
 
         function getShadowStyle(effects: any[]) {
@@ -666,7 +661,7 @@ export class PowerPointPackage {
             const attr = (key: string) => getLevelAttr(rLevels, key)
 
             const fontRefTypeface = fontRefIdx === "major" ? "+mj-lt" : fontRefIdx === "minor" ? "+mn-lt" : ""
-            const typeface = getTypeface(getLevelChildAttr(own, "a:latin", "typeface") || fontRefTypeface || getLevelChildAttr(inherited, "a:latin", "typeface"))
+            const font = getTypeface(getLevelChildAttr(own, "a:latin", "typeface") || fontRefTypeface || getLevelChildAttr(inherited, "a:latin", "typeface"))
             const fontSizePx = ptsToPx(Number(attr("sz") || "1800") * textFit.fontScale) || 24
 
             const getFill = (level: PropLevel) => {
@@ -680,27 +675,33 @@ export class PowerPointPackage {
 
             const effects = rLevels.map((l) => getValue(l.children, "a:effectLst")).find((e) => e.length) || []
 
-            return { rLevels, attr, typeface, fontSizePx, color, effects }
+            return { rLevels, attr, font, fontSizePx, color, effects }
         }
 
         function getRStyle(rPr: PropLevel | null, levels: PropLevel[], parentRuns: any[] = []) {
-            const { rLevels, attr, typeface, fontSizePx, color, effects } = getRunInfo(rPr, levels, parentRuns)
+            const { rLevels, attr, font, fontSizePx, color, effects } = getRunInfo(rPr, levels, parentRuns)
 
             // a:hlinkClick
 
             const letterSpacing = ptsToPx(attr("spc"))
             const cap = attr("cap") || "none"
-            const isBold = attr("b") === "1"
-            const isItalic = attr("i") === "1"
+            const boldAttr = attr("b")
+            const italicAttr = attr("i")
+            const isItalic = italicAttr === "1" || (italicAttr !== "0" && font.fontStyle === "italic")
             const underline = attr("u")
             const isStrikethrough = attr("strike") && attr("strike") !== "noStrike"
 
+            let fontWeight = ""
+            if (boldAttr === "1") {
+                fontWeight = font.fontWeight && Number(font.fontWeight) > 700 ? font.fontWeight : "bold"
+            } else if (font.fontWeight) {
+                fontWeight = boldAttr === "0" && font.fontWeight === "700" ? "normal" : font.fontWeight
+            } else if (boldAttr === "0") {
+                fontWeight = "normal"
+            }
+
             // outline
-            const ln = rLevels.map((l) => l.children.find((n) => n?.["a:ln"])).find(Boolean)
-            const lnFill = ln ? getValue(ln["a:ln"], "a:solidFill") : []
-            const lnColor = ln ? resolveColor(lnFill.length ? lnFill : getValue(ln["a:ln"], "a:gradFill", "a:gsLst")[0]?.["a:gs"], ctx.colors) : ""
-            // PowerPoint default outline is 0.75pt
-            const lnWPx = lnColor ? Math.max(1, round(emuToPixels(ln[":@"]?.w || 9525) * ctx.scale.factor)) : 0
+            const outline = resolveTextOutline(rLevels, resolveColor, ctx.colors, ctx.scale.factor, emuToPixels)
 
             const highlight = resolveColor(getValue(rPr?.children || [], "a:highlight"), ctx.colors)
 
@@ -709,11 +710,12 @@ export class PowerPointPackage {
             let blEm = Number(baseline) / 100000
 
             let style = ""
-            style += `font-family: ${typeface ? typeface + ", " : ""}Calibri;`
+            style += `font-family: ${font.fontFamily};`
             style += `font-size: ${round(fontSizePx * (blEm ? 0.6 : 1))}px;`
             if (letterSpacing) style += `letter-spacing: ${letterSpacing}px;`
-            if (isBold) style += "font-weight: bold;"
+            if (fontWeight) style += `font-weight: ${fontWeight};`
             if (isItalic) style += "font-style: italic;"
+            if (font.fontStretch) style += `font-stretch: ${font.fontStretch};`
             if (underline && underline !== "none") style += "text-decoration: underline;"
             if (underline === "dbl") style += "text-decoration-style: double;"
             if (isStrikethrough) style += "text-decoration: line-through;"
@@ -721,8 +723,9 @@ export class PowerPointPackage {
             if (highlight) style += `background-color: ${highlight};`
             style += getShadowStyle(effects)
             if (blEm) style += `vertical-align: calc(${blEm}em + 10px);`
-            // PowerPoint draws the outline centered on top of the fill (FreeShow default is behind)
-            if (lnWPx) style += `-webkit-text-stroke-width: ${lnWPx}px;paint-order: normal;-webkit-text-stroke-color: ${lnColor};`
+            // Draw outline behind the fill so thin glyphs keep their weight cleanly; explicitly clear inherited strokes when absent
+            if (outline) style += `-webkit-text-stroke-width: ${outline.widthPx}px;paint-order: stroke fill;-webkit-text-stroke-color: ${outline.color};`
+            else style += "-webkit-text-stroke-width: 0px;"
             if (cap === "all") style += "text-transform: uppercase;"
             if (cap === "small") style += "font-variant: small-caps;"
 
@@ -787,7 +790,7 @@ export class PowerPointPackage {
                 if (code >= 0xf000 && code <= 0xf0ff) buChar = String.fromCharCode(code - 0xf000)
                 buChar = symbolBullets[buChar] || "•"
             }
-            const buFont = customBuFont && !/wingdings|symbol/i.test(customBuFont) ? getTypeface(customBuFont) : firstRun.typeface
+            const buFont = customBuFont && !/wingdings|symbol/i.test(customBuFont) ? getTypeface(customBuFont) : firstRun.font
 
             const buClr = resolveColor(getLevelChild(levels, "a:buClr"), ctx.colors) || firstRun.color || "#000000"
 
@@ -803,10 +806,12 @@ export class PowerPointPackage {
             const rawPadRight = indent < 0 ? round(emuToPixels(Math.abs(indent)) * (ctx.scale.x ?? 1)) : 16
             const padRight = !rawPadRight || rawPadRight < 8 ? 16 : rawPadRight
 
-            let style = `font-family: ${buFont ? buFont + ", " : ""}Calibri;font-size: ${buFontSizePx}px;color: ${buClr};padding-left: ${padLeft}px;padding-right: ${padRight}px;`
+            let style = `font-family: ${buFont.fontFamily};font-size: ${buFontSizePx}px;color: ${buClr};padding-left: ${padLeft}px;padding-right: ${padRight}px;`
             style += getShadowStyle(firstRun.effects)
-            if (firstRun.attr("b") === "1") style += "font-weight: bold;"
-            if (firstRun.attr("i") === "1") style += "font-style: italic;"
+            if (firstRun.attr("b") === "1") style += `font-weight: ${buFont.fontWeight && Number(buFont.fontWeight) > 700 ? buFont.fontWeight : "bold"};`
+            else if (buFont.fontWeight) style += `font-weight: ${buFont.fontWeight};`
+            if (firstRun.attr("i") === "1" || buFont.fontStyle === "italic") style += "font-style: italic;"
+            if (buFont.fontStretch) style += `font-stretch: ${buFont.fontStretch};`
 
             const startAt = Number(getAttribute(bulletLevel.children, "startAt", "a:buAutoNum") || "1")
 
@@ -1911,7 +1916,9 @@ function hasChild(children: any[], tag: string) {
     return Array.isArray(children) && children.some((n: any) => n?.hasOwnProperty(tag))
 }
 function getLevelAttr(levels: PropLevel[], key: string): string {
-    const value = levels.map((l) => l.attrs[key]).find((v) => v != null && v !== "")
+    const value: any = levels.map((l) => l.attrs[key]).find((v) => v != null && v !== "")
+    if (value === true || value === "true") return "1"
+    if (value === false || value === "false") return "0"
     return value == null ? "" : String(value)
 }
 function getLevelChild(levels: PropLevel[], tag: string): any[] {

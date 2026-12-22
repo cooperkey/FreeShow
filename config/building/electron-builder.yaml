@@ -26,6 +26,8 @@ extraResources:
       to: slideshow
       filter:
           - connector-*
+    - from: assets/bibles/
+      to: bibles
 
 # windows
 

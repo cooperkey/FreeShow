@@ -118,6 +118,10 @@ export const defaultSyncedSettings: { [key in SaveListSyncedSettings]: any } = {
     audioStreams: {},
     audioPlaylists: {},
     scriptures: {
+        rtpv05: {
+            name: "Magandang Balita Biblia, 2005",
+            id: "rtpv05"
+        },
         kjv: {
             name: "King James (Authorised) Version",
             api: true,

@@ -106,6 +106,8 @@ import { setLanguage } from "./language"
 import { startRemoteController } from "./remoteController"
 import { send } from "./request"
 
+let shouldDefaultScriptureTab = false
+
 export function updateSyncedSettings(data: any) {
     if (!data || !Object.keys(data).length) return
 
@@ -120,10 +122,21 @@ export function updateSyncedSettings(data: any) {
         delete data.companion
     }
 
+    const deletedScriptures = data.deletedDefaults?.scriptures || get(deletedDefaults)?.scriptures || []
+    if (data.scriptures && !data.scriptures.rtpv05 && !deletedScriptures.includes("rtpv05")) {
+        data.scriptures = { rtpv05: { name: "Magandang Balita Biblia, 2005", id: "rtpv05" }, ...data.scriptures }
+        shouldDefaultScriptureTab = true
+    }
+
     Object.entries(data).forEach(([key, value]: any) => {
         if (updateList[key as SaveListSyncedSettings]) updateList[key as SaveListSyncedSettings](value)
         else console.info("RECEIVED UNKNOWN SETTINGS KEY:", key)
     })
+
+    if (shouldDefaultScriptureTab && get(loaded)) {
+        drawerTabsData.update((a) => ({ ...a, scripture: { ...(a?.scripture || {}), activeSubTab: "rtpv05" } }))
+        shouldDefaultScriptureTab = false
+    }
 
     loadedState.set([...get(loadedState), "synced_settings"])
 }
@@ -374,7 +387,13 @@ const updateList: { [key in SaveListSettings | SaveListSyncedSettings]: any } = 
     audioFolders: (v: any) => audioFolders.set(v),
     categories: (v: any) => categories.set(v),
     drawer: (v: any) => drawer.set(v),
-    drawerTabsData: (v: any) => drawerTabsData.set(v),
+    drawerTabsData: (v: any) => {
+        if (shouldDefaultScriptureTab || !v?.scripture?.activeSubTab) {
+            v = { ...v, scripture: { ...(v?.scripture || {}), activeSubTab: "rtpv05" } }
+            shouldDefaultScriptureTab = false
+        }
+        drawerTabsData.set(v)
+    },
     drawSettings: (v: any) => drawSettings.set(v),
     groupNumbers: (v: any) => groupNumbers.set(v),
     fullColors: (v: any) => fullColors.set(v),

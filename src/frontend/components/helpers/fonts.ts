@@ -286,7 +286,8 @@ async function loadLocalFont(font: CustomFont) {
         const fontStyle = /italic/.test((fontData.subfamily || fontData.fullName || "").toLowerCase()) ? "italic" : "normal"
         const weight = (fontData as any).weight || getWeightFromStyle((fontData.subfamily || fontData.fullName || "").toLowerCase())
 
-        const fnt = new FontFace(font.name || fontData.family, source, { weight: String(weight), style: fontStyle })
+        const familyName = fontData.family && (!font.name || /^font\d+$/i.test(font.name)) ? fontData.family : font.name || fontData.family
+        const fnt = new FontFace(familyName, source, { weight: String(weight), style: fontStyle })
         await fnt.load()
         document.fonts.add(fnt)
 

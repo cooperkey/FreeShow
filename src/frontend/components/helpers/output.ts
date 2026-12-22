@@ -1926,6 +1926,7 @@ export function getOutputTransitions(slideData: SlideData | null, styleTransitio
 
 export function getStyleTemplate(outSlide: OutSlide | null, currentStyle: Styles | undefined, slideDynamicValues?: { [key: string]: any }) {
     if (!currentStyle) return {} as Template
+    if (outSlide?.id && _show(outSlide.id).get("origin") === "powerpoint") return {} as Template
 
     // scripture
     const reference = _show(outSlide?.id).get("reference")
